@@ -1,0 +1,293 @@
+use super::*;
+use crate::loaders::Loader;
+use serde::Deserialize;
+
+const BASE: &str = "https://api.curseforge.com/v1";
+const GAME_ID: u32 = 432;
+
+fn class_id(k: ProjectKind) -> u32 {
+    match k {
+        ProjectKind::Mod => 6,
+        ProjectKind::Modpack => 4471,
+        ProjectKind::ResourcePack => 12,
+        ProjectKind::Shader => 6552,
+        ProjectKind::Plugin => 5, // Bukkit Plugins
+    }
+}
+
+fn require_key(key: &str) -> Result<()> {
+    if key.trim().is_empty() {
+        bail!("для CurseForge нужен API-ключ: получите его на console.curseforge.com и вставьте в настройках");
+    }
+    Ok(())
+}
+
+fn get(c: &reqwest::Client, key: &str, url: &str) -> reqwest::RequestBuilder {
+    c.get(url).header("x-api-key", key).header("Accept", "application/json")
+}
+
+#[derive(Deserialize)]
+struct Logo {
+    #[serde(default, rename = "thumbnailUrl")]
+    thumbnail_url: Option<String>,
+}
+#[derive(Deserialize)]
+struct Author {
+    #[serde(default)]
+    name: String,
+}
+#[derive(Deserialize)]
+struct Links {
+    #[serde(default, rename = "websiteUrl")]
+    website_url: Option<String>,
+}
+#[derive(Deserialize)]
+struct CfMod {
+    id: u64,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default, rename = "downloadCount")]
+    download_count: f64,
+    #[serde(default)]
+    logo: Option<Logo>,
+    #[serde(default)]
+    authors: Vec<Author>,
+    #[serde(default, rename = "allowModDistribution")]
+    allow_distribution: Option<bool>,
+    #[serde(default)]
+    links: Option<Links>,
+}
+#[derive(Deserialize)]
+struct Pagination {
+    #[serde(default, rename = "totalCount")]
+    total_count: u64,
+}
+#[derive(Deserialize)]
+struct SearchResp {
+    data: Vec<CfMod>,
+    #[serde(default)]
+    pagination: Option<Pagination>,
+}
+#[derive(Deserialize)]
+struct OneResp {
+    data: CfMod,
+}
+
+fn convert_mod(m: CfMod) -> StoreProject {
+    StoreProject {
+        source: Source::CurseForge,
+        id: m.id.to_string(),
+        page_url: m
+            .links
+            .and_then(|l| l.website_url)
+            .unwrap_or_else(|| format!("https://www.curseforge.com/minecraft/mc-mods/{}", m.slug)),
+        slug: m.slug,
+        title: m.name,
+        description: m.summary,
+        author: m.authors.first().map(|a| a.name.clone()).unwrap_or_default(),
+        downloads: m.download_count as u64,
+        icon_url: m.logo.and_then(|l| l.thumbnail_url),
+        client_side: None,
+        server_side: None,
+        allow_distribution: m.allow_distribution.unwrap_or(true),
+    }
+}
+
+pub async fn search(c: &reqwest::Client, key: &str, q: &SearchQuery) -> Result<SearchPage> {
+    require_key(key)?;
+    let mut params: Vec<(&str, String)> = vec![
+        ("gameId", GAME_ID.to_string()),
+        ("classId", class_id(q.kind).to_string()),
+        ("sortField", "2".into()), // популярность
+        ("sortOrder", "desc".into()),
+        ("pageSize", q.limit.to_string()),
+        ("index", q.offset.to_string()),
+    ];
+    if !q.text.trim().is_empty() {
+        params.push(("searchFilter", q.text.clone()));
+    }
+    if let Some(v) = &q.mc_version {
+        params.push(("gameVersion", v.clone()));
+    }
+    if matches!(q.kind, ProjectKind::Mod | ProjectKind::Modpack) {
+        if let Some(t) = q.loader.and_then(|l| l.curseforge_type()) {
+            params.push(("modLoaderType", t.to_string()));
+        }
+    }
+    let r: SearchResp = get(c, key, &format!("{BASE}/mods/search"))
+        .query(&params)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let total = r.pagination.map(|p| p.total_count).unwrap_or(r.data.len() as u64);
+    Ok(SearchPage { items: r.data.into_iter().map(convert_mod).collect(), total })
+}
+
+pub async fn project(c: &reqwest::Client, key: &str, id: &str) -> Result<StoreProject> {
+    require_key(key)?;
+    let r: OneResp = get(c, key, &format!("{BASE}/mods/{id}")).send().await?.error_for_status()?.json().await?;
+    Ok(convert_mod(r.data))
+}
+
+#[derive(Deserialize)]
+struct Hash {
+    value: String,
+    algo: u8,
+}
+#[derive(Deserialize)]
+struct CfDep {
+    #[serde(rename = "modId")]
+    mod_id: u64,
+    #[serde(rename = "relationType")]
+    relation_type: u8,
+}
+#[derive(Deserialize)]
+struct CfFile {
+    id: u64,
+    #[serde(rename = "modId")]
+    mod_id: u64,
+    #[serde(default, rename = "displayName")]
+    display_name: String,
+    #[serde(rename = "fileName")]
+    file_name: String,
+    #[serde(default, rename = "downloadUrl")]
+    download_url: Option<String>,
+    #[serde(default, rename = "releaseType")]
+    release_type: u8,
+    #[serde(default, rename = "fileDate")]
+    file_date: String,
+    #[serde(default, rename = "fileLength")]
+    file_length: u64,
+    #[serde(default)]
+    hashes: Vec<Hash>,
+    #[serde(default, rename = "gameVersions")]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    dependencies: Vec<CfDep>,
+}
+#[derive(Deserialize)]
+struct FilesResp {
+    data: Vec<CfFile>,
+}
+
+fn convert_files(mut list: Vec<CfFile>) -> Vec<StoreFile> {
+    list.sort_by(|a, b| b.file_date.cmp(&a.file_date)); // новые первыми
+    list.into_iter()
+        .map(|f| {
+            let has = |t: &str| f.game_versions.iter().any(|g| g.eq_ignore_ascii_case(t));
+            let (cs, ss) = match (has("Client"), has("Server")) {
+                (true, false) => (Some("required".to_string()), Some("unsupported".to_string())),
+                (false, true) => (Some("unsupported".to_string()), Some("required".to_string())),
+                _ => (None, None),
+            };
+            StoreFile {
+                source: Source::CurseForge,
+                project_id: f.mod_id.to_string(),
+                file_id: f.id.to_string(),
+                version_name: f.display_name.clone(),
+                file_name: f.file_name.clone(),
+                url: f.download_url.clone().filter(|u| !u.is_empty()),
+                sha1: f.hashes.iter().find(|h| h.algo == 1).map(|h| h.value.clone()),
+                size: f.file_length,
+                game_versions: f.game_versions.clone(),
+                loaders: vec![],
+                release: f.release_type.clamp(1, 3),
+                client_side: cs,
+                server_side: ss,
+                required_deps: f.dependencies.iter().filter(|d| d.relation_type == 3).map(|d| d.mod_id.to_string()).collect(),
+            }
+        })
+        .collect()
+}
+
+pub async fn files(c: &reqwest::Client, key: &str, mod_id: &str, mc: Option<&str>, loader: Option<Loader>) -> Result<Vec<StoreFile>> {
+    require_key(key)?;
+    let mut params: Vec<(&str, String)> = vec![("pageSize", "50".into())];
+    if let Some(v) = mc {
+        params.push(("gameVersion", v.to_string()));
+    }
+    if let Some(t) = loader.and_then(|l| l.curseforge_type()) {
+        params.push(("modLoaderType", t.to_string()));
+    }
+    let r: FilesResp = get(c, key, &format!("{BASE}/mods/{mod_id}/files"))
+        .query(&params)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(convert_files(r.data))
+}
+
+/// Пакетный запрос файлов по id (для импорта сборок CurseForge).
+pub async fn files_by_ids(c: &reqwest::Client, key: &str, ids: &[u64]) -> Result<Vec<StoreFile>> {
+    require_key(key)?;
+    let mut out = Vec::new();
+    for chunk in ids.chunks(100) {
+        let body = serde_json::json!({ "fileIds": chunk });
+        let r: FilesResp = c
+            .post(format!("{BASE}/mods/files"))
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        out.extend(convert_files(r.data));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct UrlResp {
+    data: Option<String>,
+}
+
+/// Для файлов, где `downloadUrl` пуст. Если автор запретил сторонние загрузки — вернёт None/ошибку (403).
+pub async fn download_url(c: &reqwest::Client, key: &str, mod_id: &str, file_id: &str) -> Result<Option<String>> {
+    require_key(key)?;
+    let r: UrlResp = get(c, key, &format!("{BASE}/mods/{mod_id}/files/{file_id}/download-url"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(r.data.filter(|u| !u.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_search_and_files() {
+        let s = r#"{"data":[{"id":238222,"slug":"jei","name":"Just Enough Items","summary":"s","downloadCount":1.5e8,
+           "logo":{"thumbnailUrl":"https://x/t.png"},"authors":[{"name":"mezz"}],"allowModDistribution":true,
+           "links":{"websiteUrl":"https://www.curseforge.com/minecraft/mc-mods/jei"}}],"pagination":{"totalCount":42}}"#;
+        let r: SearchResp = serde_json::from_str(s).unwrap();
+        let p = convert_mod(r.data.into_iter().next().unwrap());
+        assert_eq!((p.id.as_str(), p.author.as_str(), p.downloads), ("238222", "mezz", 150_000_000));
+
+        let f = r#"{"data":[
+          {"id":1,"modId":9,"displayName":"old","fileName":"old.jar","downloadUrl":"https://edge/old.jar","releaseType":1,"fileDate":"2023-01-01T00:00:00Z","fileLength":5,
+           "hashes":[{"value":"aa","algo":1},{"value":"bb","algo":2}],"gameVersions":["1.20.1","Forge","Client"],"dependencies":[{"modId":77,"relationType":3},{"modId":78,"relationType":2}]},
+          {"id":2,"modId":9,"displayName":"new","fileName":"new.jar","downloadUrl":null,"releaseType":2,"fileDate":"2024-01-01T00:00:00Z","fileLength":6,"hashes":[],"gameVersions":["1.20.1"],"dependencies":[]}]}"#;
+        let r: FilesResp = serde_json::from_str(f).unwrap();
+        let v = convert_files(r.data);
+        assert_eq!(v[0].file_name, "new.jar");
+        assert!(v[0].url.is_none());
+        assert_eq!(v[1].sha1.as_deref(), Some("aa"));
+        assert_eq!(v[1].server_side.as_deref(), Some("unsupported"));
+        assert_eq!(v[1].required_deps, vec!["77"]);
+        // лучший — самый свежий релиз, а не бета
+        assert_eq!(best_file(&v).unwrap().file_name, "old.jar");
+    }
+}

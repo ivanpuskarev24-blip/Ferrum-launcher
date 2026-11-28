@@ -1,0 +1,155 @@
+use crate::app::*;
+use crate::theme;
+use eframe::egui;
+use ferrum_core::net::{lan, tunnel};
+use ferrum_core::server;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+
+impl App {
+    /// Слушаем LAN-маячки (мир, открытый «для сети» в игре), чтобы одним кликом пробросить его другу.
+    fn ensure_lan_listener(&mut self) {
+        if self.lan_listening {
+            return;
+        }
+        self.lan_listening = true;
+        let (stop_tx, stop_rx) = watch::channel(false);
+        self.lan_stop = Some(stop_tx);
+        let n = self.notifier();
+        self.rt.spawn(async move {
+            let (wtx, mut wrx) = mpsc::unbounded_channel();
+            tokio::spawn(lan::listen(wtx, stop_rx));
+            while let Some(w) = wrx.recv().await {
+                n.send(Msg::LanWorld(w));
+            }
+        });
+    }
+
+    fn start_host(&mut self) {
+        let port = self.net_port;
+        self.begin("Открытие доступа");
+        let n = self.notifier();
+        self.rt.spawn(async move {
+            let res = tunnel::host(port).await.map_err(|e| format!("{e:#}"));
+            n.send(Msg::HostStarted(res));
+        });
+    }
+
+    fn start_join(&mut self) {
+        let (ticket, port) = (self.net_ticket_input.clone(), self.net_join_port);
+        self.begin("Подключение к другу");
+        let n = self.notifier();
+        self.rt.spawn(async move {
+            let res = match tokio::time::timeout(Duration::from_secs(45), tunnel::join(&ticket, port)).await {
+                Err(_) => Err("хост не отвечает (45 с) — проверьте код и что хост открыл доступ".to_string()),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                Ok(Ok(j)) => {
+                    // мир друга появится в списке «Локальная сеть» без ввода адреса
+                    let (stop_tx, stop_rx) = watch::channel(false);
+                    tokio::spawn(lan::announce("Ferrum: мир друга".into(), j.local_addr.port(), stop_rx));
+                    Ok((j, stop_tx))
+                }
+            };
+            n.send(Msg::JoinStarted(res));
+        });
+    }
+
+    pub fn ui_network(&mut self, ui: &mut egui::Ui) {
+        self.ensure_lan_listener();
+        self.lan_worlds.retain(|(_, t)| t.elapsed() < Duration::from_secs(12));
+        if self.net_host.is_some() || self.net_join.is_some() || !self.lan_worlds.is_empty() {
+            ui.ctx().request_repaint_after(Duration::from_millis(700));
+        }
+
+        ui.heading("Сеть: играть с другом без VPN");
+        ui.label("Лаунчер соединяет вас напрямую (P2P). Radmin/ZeroTier, драйверы и права администратора не нужны. Если прямой путь невозможен, трафик пойдёт через relay.");
+        ui.separator();
+
+        ui.heading("Я хост — друг подключается ко мне");
+        let mut stop_host = false;
+        if let Some(h) = &self.net_host {
+            ui.colored_label(theme::OK, "Доступ открыт");
+            ui.label("Код для друга:");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut h.ticket.as_str()).desired_width(520.0).font(egui::TextStyle::Monospace));
+                if ui.button("Копировать").clicked() {
+                    ui.ctx().copy_text(h.ticket.clone());
+                }
+            });
+            ui.label(format!("Сейчас подключений: {}", h.active.load(Ordering::Relaxed)));
+            if ui.button("Закрыть доступ").clicked() {
+                stop_host = true;
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Какой порт открыть:");
+                ui.add(egui::DragValue::new(&mut self.net_port).range(1..=65535));
+            });
+            let mut pick: Option<u16> = None;
+            for s in &self.servers {
+                let props = server::read_properties(&server::data_dir(&self.core.paths, &s.id));
+                let port = props.iter().find(|(k, _)| k == "server-port").and_then(|(_, v)| v.parse::<u16>().ok()).unwrap_or(25565);
+                if ui.button(format!("Мой сервер «{}» (порт {port})", s.name)).clicked() {
+                    pick = Some(port);
+                }
+            }
+            for (w, _) in &self.lan_worlds {
+                if ui.button(format!("Мир в игре: «{}» (порт {})", w.motd, w.port)).clicked() {
+                    pick = Some(w.port);
+                }
+            }
+            if let Some(p) = pick {
+                self.net_port = p;
+            }
+            ui.small("Хотите сыграть в одиночном мире: в игре «Открыть для сети» — он появится в списке выше.");
+            if ui.add_enabled(self.busy == 0, egui::Button::new("Открыть доступ")).clicked() {
+                self.start_host();
+            }
+        }
+        if stop_host {
+            if let Some(h) = self.net_host.take() {
+                h.stop();
+            }
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Я подключаюсь к другу");
+        let mut stop_join = false;
+        if let Some(j) = &self.net_join {
+            if j.alive.load(Ordering::Relaxed) {
+                ui.colored_label(theme::OK, "Подключено");
+                ui.label(format!("В Minecraft: «Сетевая игра» → «Прямое подключение» → localhost:{}", j.local_addr.port()));
+                ui.label("Либо найдите «Ferrum: мир друга» в списке «Локальная сеть».");
+                ui.label(format!("Сейчас подключений: {}", j.active.load(Ordering::Relaxed)));
+            } else {
+                ui.colored_label(theme::BAD, "Соединение потеряно — отключитесь и подключитесь заново");
+            }
+            if ui.button("Отключиться").clicked() {
+                stop_join = true;
+            }
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Код от друга:");
+                ui.add(egui::TextEdit::singleline(&mut self.net_ticket_input).desired_width(520.0).font(egui::TextStyle::Monospace));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Локальный порт для игры:");
+                ui.add(egui::DragValue::new(&mut self.net_join_port).range(1024..=65535));
+            });
+            let can = self.busy == 0 && !self.net_ticket_input.trim().is_empty();
+            if ui.add_enabled(can, egui::Button::new("Подключиться")).clicked() {
+                self.start_join();
+            }
+        }
+        if stop_join {
+            if let Some(j) = self.net_join.take() {
+                j.stop();
+            }
+            if let Some(s) = self.net_announce_stop.take() {
+                let _ = s.send(true);
+            }
+        }
+    }
+}

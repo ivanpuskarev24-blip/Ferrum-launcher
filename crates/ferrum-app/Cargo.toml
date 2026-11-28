@@ -1,0 +1,11 @@
+[package]
+name = "ferrum-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferrum-core = { path = "../ferrum-core" }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "x11", "wayland"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+anyhow = "1"

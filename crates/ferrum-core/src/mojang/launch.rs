@@ -1,0 +1,221 @@
+use super::install::ResolvedVersion;
+use super::version::*;
+use crate::paths::Paths;
+use crate::process::{hide_window, pump_lines};
+use crate::util::split_args;
+use anyhow::{anyhow, Context, Result};
+use md5::{Digest, Md5};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub username: String,
+    pub uuid: String,
+    pub access_token: String,
+    pub user_type: String,
+}
+
+impl Account {
+    /// Офлайн-профиль (для локальных серверов / LAN с online-mode=false).
+    pub fn offline(name: &str) -> Account {
+        Account {
+            username: name.to_string(),
+            uuid: offline_uuid(name),
+            access_token: "0".into(),
+            user_type: "legacy".into(),
+        }
+    }
+}
+
+/// То же, что Java `UUID.nameUUIDFromBytes("OfflinePlayer:<name>")`.
+pub fn offline_uuid(name: &str) -> String {
+    let mut h = Md5::new();
+    h.update(format!("OfflinePlayer:{name}").as_bytes());
+    let out = h.finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&out[..]);
+    b[6] = (b[6] & 0x0f) | 0x30;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hx = hex::encode(b);
+    format!("{}-{}-{}-{}-{}", &hx[0..8], &hx[8..12], &hx[12..16], &hx[16..20], &hx[20..32])
+}
+
+pub struct LaunchOptions<'a> {
+    pub paths: &'a Paths,
+    pub resolved: &'a ResolvedVersion,
+    pub java: &'a Path,
+    pub game_dir: &'a Path,
+    pub account: &'a Account,
+    pub memory_mb: u32,
+    pub jvm_args: &'a str,
+    pub resolution: Option<(u32, u32)>,
+    pub fullscreen: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchCommand {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+impl LaunchCommand {
+    /// Командная строка для лога, токен скрыт.
+    pub fn display_redacted(&self, token: &str) -> String {
+        let mut s = self.program.display().to_string();
+        for a in &self.args {
+            s.push(' ');
+            if !token.is_empty() && token != "0" && a == token {
+                s.push_str("***");
+            } else {
+                s.push_str(a);
+            }
+        }
+        s
+    }
+}
+
+fn subst(s: &str, vars: &HashMap<&str, String>) -> String {
+    let mut out = s.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("${{{k}}}"), v);
+    }
+    out
+}
+
+pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
+    let r = o.resolved;
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let classpath = r
+        .classpath
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(sep);
+
+    let mut features = HashMap::new();
+    features.insert("has_custom_resolution".to_string(), o.resolution.is_some());
+    let env = RuleEnv::current(features);
+
+    let assets_root = o.paths.assets_dir();
+    let game_assets = r.virtual_assets_dir.clone().unwrap_or_else(|| assets_root.clone());
+    let (w, h) = o.resolution.unwrap_or((854, 480));
+
+    let mut vars: HashMap<&str, String> = HashMap::new();
+    vars.insert("auth_player_name", o.account.username.clone());
+    vars.insert("auth_uuid", o.account.uuid.clone());
+    vars.insert("auth_access_token", o.account.access_token.clone());
+    vars.insert("auth_session", format!("token:{}:{}", o.account.access_token, o.account.uuid));
+    vars.insert("user_type", o.account.user_type.clone());
+    vars.insert("user_properties", "{}".into());
+    vars.insert("clientid", "0".into());
+    vars.insert("auth_xuid", "0".into());
+    vars.insert("version_name", r.id.clone());
+    vars.insert("version_type", r.json.kind.clone().unwrap_or_else(|| "release".into()));
+    vars.insert("game_directory", o.game_dir.to_string_lossy().to_string());
+    vars.insert("assets_root", assets_root.to_string_lossy().to_string());
+    vars.insert("game_assets", game_assets.to_string_lossy().to_string());
+    vars.insert("assets_index_name", r.assets_index_id.clone());
+    vars.insert("natives_directory", r.natives_dir.to_string_lossy().to_string());
+    vars.insert("launcher_name", "Ferrum".into());
+    vars.insert("launcher_version", env!("CARGO_PKG_VERSION").into());
+    vars.insert("classpath", classpath.clone());
+    vars.insert("classpath_separator", sep.into());
+    vars.insert("library_directory", o.paths.libraries_dir().to_string_lossy().to_string());
+    vars.insert("resolution_width", w.to_string());
+    vars.insert("resolution_height", h.to_string());
+
+    let mut args: Vec<String> = vec![
+        format!("-Xmx{}M", o.memory_mb),
+        format!("-Xms{}M", o.memory_mb.min(512)),
+    ];
+    args.extend(split_args(o.jvm_args));
+    if let Some((file, arg)) = &r.log_config {
+        args.push(arg.replace("${path}", &file.to_string_lossy()));
+    }
+    if let Some(a) = &r.json.arguments {
+        args.extend(resolve_args(&a.jvm, &env).into_iter().map(|s| subst(&s, &vars)));
+    }
+    if !args.iter().any(|a| a.starts_with("-Djava.library.path")) {
+        args.push(format!("-Djava.library.path={}", r.natives_dir.display()));
+    }
+    if !args.iter().any(|a| a == "-cp" || a == "-classpath") {
+        args.push("-cp".into());
+        args.push(classpath);
+    }
+
+    let main = r
+        .json
+        .main_class
+        .clone()
+        .ok_or_else(|| anyhow!("у версии {} нет mainClass", r.id))?;
+    args.push(main);
+
+    let mut game: Vec<String> = if let Some(a) = &r.json.arguments {
+        resolve_args(&a.game, &env)
+    } else if let Some(m) = &r.json.minecraft_arguments {
+        m.split_whitespace().map(|s| s.to_string()).collect()
+    } else {
+        return Err(anyhow!("у версии {} нет аргументов запуска", r.id));
+    };
+    game = game.into_iter().map(|s| subst(&s, &vars)).collect();
+    if r.json.arguments.is_none() {
+        if let Some((w, h)) = o.resolution {
+            game.extend(["--width".into(), w.to_string(), "--height".into(), h.to_string()]);
+        }
+    }
+    if o.fullscreen {
+        game.push("--fullscreen".into());
+    }
+    args.extend(game);
+
+    Ok(LaunchCommand { program: o.java.to_path_buf(), args, cwd: o.game_dir.to_path_buf() })
+}
+
+pub struct GameProcess {
+    pub child: tokio::process::Child,
+    pub lines: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
+/// Запуск игры; stdout/stderr приходят построчно в `lines`. Вызывать внутри tokio-рантайма.
+pub fn spawn(cmd: &LaunchCommand) -> Result<GameProcess> {
+    std::fs::create_dir_all(&cmd.cwd)?;
+    let mut c = tokio::process::Command::new(&cmd.program);
+    c.args(&cmd.args)
+        .current_dir(&cmd.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_window(&mut c);
+    let mut child = c
+        .spawn()
+        .with_context(|| format!("не удалось запустить {}", cmd.program.display()))?;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    if let Some(out) = child.stdout.take() {
+        tokio::spawn(pump_lines(out, tx.clone()));
+    }
+    if let Some(err) = child.stderr.take() {
+        tokio::spawn(pump_lines(err, tx.clone()));
+    }
+    Ok(GameProcess { child, lines: rx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_uuid_matches_java() {
+        // известное значение для "Notch" в офлайн-режиме
+        assert_eq!(offline_uuid("Notch"), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+    }
+
+    #[test]
+    fn substitution() {
+        let mut v = HashMap::new();
+        v.insert("a", "X".to_string());
+        assert_eq!(subst("--p ${a} ${b}", &v), "--p X ${b}");
+    }
+}
