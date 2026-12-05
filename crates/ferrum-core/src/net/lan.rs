@@ -1,0 +1,119 @@
+//! LAN-маячок Minecraft: игра с «Открыть для сети» шлёт UDP-пакеты на 224.0.2.60:4445,
+//! по ним другие клиенты видят мир в списке «Локальная сеть».
+use anyhow::{Context, Result};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::time::Duration;
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, watch};
+
+pub const LAN_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 2, 60);
+pub const LAN_PORT: u16 = 4445;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LanWorld {
+    pub motd: String,
+    pub port: u16,
+    pub from: Option<IpAddr>,
+}
+
+pub fn make_beacon(motd: &str, port: u16) -> String {
+    format!("[MOTD]{motd}[/MOTD][AD]{port}[/AD]")
+}
+
+fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
+    let i = s.find(a)? + a.len();
+    let j = s[i..].find(b)? + i;
+    Some(&s[i..j])
+}
+
+pub fn parse_beacon(s: &str) -> Option<LanWorld> {
+    let motd = between(s, "[MOTD]", "[/MOTD]")?;
+    let ad = between(s, "[AD]", "[/AD]")?;
+    let port: u16 = ad.rsplit(':').next()?.trim().parse().ok()?;
+    Some(LanWorld { motd: motd.to_string(), port, from: None })
+}
+
+/// Порт из строки лога сервера: `Starting Minecraft server on *:25565`.
+pub fn parse_server_port(line: &str) -> Option<u16> {
+    let rest = line.split("Starting Minecraft server on ").nth(1)?;
+    rest.rsplit(':').next()?.trim().parse().ok()
+}
+
+/// Сервер завершил запуск: `Done (3.2s)! For help, type "help"`.
+pub fn is_server_ready(line: &str) -> bool {
+    line.contains("Done (") && line.contains("For help")
+}
+
+/// Рассылает маячок каждые 1.5 с, пока `stop` не станет true. Так мир друга (через туннель на localhost)
+/// появляется в списке «Локальная сеть» без ввода адреса.
+pub async fn announce(motd: String, port: u16, mut stop: watch::Receiver<bool>) -> Result<()> {
+    let sock = UdpSocket::bind("0.0.0.0:0").await.context("UDP-сокет для LAN-маячка")?;
+    let _ = sock.set_multicast_ttl_v4(4);
+    let beacon = make_beacon(&motd, port);
+    loop {
+        let _ = sock.send_to(beacon.as_bytes(), SocketAddrV4::new(LAN_GROUP, LAN_PORT)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+            _ = stop.changed() => break,
+        }
+    }
+    Ok(())
+}
+
+fn listener_socket() -> Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_reuse_address(true)?;
+    #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+    s.set_reuse_port(true)?;
+    s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, LAN_PORT).into())?;
+    s.set_nonblocking(true)?;
+    let sock = UdpSocket::from_std(s.into())?;
+    sock.join_multicast_v4(LAN_GROUP, Ipv4Addr::UNSPECIFIED)?;
+    Ok(sock)
+}
+
+/// Слушает маячки миров, открытых в игре на этом компьютере/в сети. Нужен хосту, чтобы одним кликом
+/// пробросить через туннель мир, открытый «Для сети» (порт у него каждый раз случайный).
+pub async fn listen(tx: mpsc::UnboundedSender<LanWorld>, mut stop: watch::Receiver<bool>) -> Result<()> {
+    let sock = listener_socket().context("не удалось слушать LAN-маячки (порт 4445)")?;
+    let mut buf = [0u8; 1024];
+    loop {
+        tokio::select! {
+            r = sock.recv_from(&mut buf) => {
+                let Ok((n, from)) = r else { continue };
+                if let Some(mut w) = parse_beacon(&String::from_utf8_lossy(&buf[..n])) {
+                    w.from = Some(from.ip());
+                    let _ = tx.send(w);
+                }
+            }
+            _ = stop.changed() => break,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_log_lines() {
+        assert_eq!(parse_server_port("[12:00:01] [Server thread/INFO]: Starting Minecraft server on *:25565"), Some(25565));
+        assert_eq!(parse_server_port("[Server thread/INFO]: Starting Minecraft server on 192.168.0.5:25570"), Some(25570));
+        assert_eq!(parse_server_port("Starting minecraft server version 1.20.1"), None);
+        assert!(is_server_ready("[12:00:09] [Server thread/INFO]: Done (3.214s)! For help, type \"help\""));
+        assert!(!is_server_ready("Preparing spawn area: 42%"));
+    }
+
+    #[test]
+    fn beacon_roundtrip() {
+        let b = make_beacon("§eМой мир", 54321);
+        assert_eq!(b, "[MOTD]§eМой мир[/MOTD][AD]54321[/AD]");
+        let w = parse_beacon(&b).unwrap();
+        assert_eq!((w.motd.as_str(), w.port), ("§eМой мир", 54321));
+        assert_eq!(parse_beacon("[MOTD]x[/MOTD][AD]192.168.0.2:25565[/AD]").unwrap().port, 25565);
+        assert!(parse_beacon("garbage").is_none());
+        assert!(parse_beacon("[MOTD]x[/MOTD][AD]nope[/AD]").is_none());
+    }
+}

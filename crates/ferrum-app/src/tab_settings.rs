@@ -1,0 +1,166 @@
+use crate::tf;
+use crate::i18n::tr;
+use crate::app::*;
+use eframe::egui;
+
+impl App {
+    /// Блок «Аккаунт»: вход через Ely.by или офлайн-ник.
+    fn ui_account(&mut self, ui: &mut egui::Ui) {
+        ui.strong(tr("Аккаунт"));
+        if let Some(a) = self.ely.clone() {
+            ui.horizontal(|ui| {
+                ui.label(tf!("Вход через Ely.by: {}", a.username));
+                if ui.add_enabled(!self.ely_busy, egui::Button::new(tr("Выйти"))).clicked() {
+                    self.ely_busy = true;
+                    let (http, paths, n) = (self.core.http.clone(), self.core.paths.clone(), self.notifier());
+                    self.rt.spawn(async move {
+                        ferrum_core::auth::logout(&http, &paths).await;
+                        n.send(Msg::ElyLoggedOut);
+                    });
+                }
+            });
+            ui.small(tr("Работают скины Ely.by и серверы с авторизацией Ely.by. Хранится токен, пароль не сохраняется."));
+        } else {
+            let mut submit = false;
+            egui::Grid::new("ely_grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+                ui.label(tr("Логин или e-mail Ely.by"));
+                ui.add(egui::TextEdit::singleline(&mut self.ely_login).desired_width(260.0));
+                ui.end_row();
+                ui.label(tr("Пароль"));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.ely_password).password(true).desired_width(260.0));
+                submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.end_row();
+                if self.ely_need_totp {
+                    ui.label(tr("Код двухфакторной защиты"));
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.ely_totp).desired_width(120.0));
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.end_row();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.ely_busy, egui::Button::new(tr("Войти"))).clicked() {
+                    submit = true;
+                }
+                if self.ely_busy {
+                    ui.spinner();
+                }
+            });
+            if submit && !self.ely_busy {
+                self.ely_busy = true;
+                self.ely_error = None;
+                let (http, n) = (self.core.http.clone(), self.notifier());
+                let (l, p) = (self.ely_login.clone(), self.ely_password.clone());
+                let t = Some(self.ely_totp.clone()).filter(|s| !s.trim().is_empty());
+                self.rt.spawn(async move {
+                    let r = ferrum_core::auth::login(&http, &l, &p, t.as_deref()).await;
+                    n.send(Msg::ElyLogin(r));
+                });
+            }
+            if let Some(e) = &self.ely_error {
+                ui.colored_label(crate::theme::BAD, e);
+            }
+            ui.small(tr("Без входа используется офлайн-ник ниже. Аккаунты TLauncher не поддерживаются: у него нет открытого входа для сторонних лаунчеров."));
+        }
+        ui.separator();
+    }
+
+    pub fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading(tr("Настройки лаунчера"));
+        self.ui_account(ui);
+        egui::Grid::new("settings_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            ui.label("Язык интерфейса / Language");
+            ui.horizontal(|ui| {
+                let mut ch = ui.selectable_value(&mut self.cfg_draft.language, "ru".to_string(), "Русский").changed();
+                ch |= ui.selectable_value(&mut self.cfg_draft.language, "en".to_string(), "English").changed();
+                if ch {
+                    crate::i18n::set_lang(&self.cfg_draft.language);
+                }
+            });
+            ui.end_row();
+
+            ui.label(tr("Ник (офлайн-профиль)"));
+            ui.text_edit_singleline(&mut self.cfg_draft.username);
+            ui.end_row();
+
+            ui.label(tr("Память по умолчанию, МБ"));
+            ui.add(egui::Slider::new(&mut self.cfg_draft.default_memory_mb, 1024..=self.max_mem.max(2048)).step_by(512.0));
+            ui.end_row();
+
+            ui.label(tr("JVM-аргументы по умолчанию"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.default_jvm_args).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Путь к Java"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.java_path).hint_text(tr("пусто = подобрать/скачать автоматически")).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("API-ключ CurseForge"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.curseforge_api_key).password(true).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Ключ Gemini API (перевод описаний)"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text("aistudio.google.com").desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Модель Gemini"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_model).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Репозиторий для обновлений"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.github_repo).hint_text(tr("владелец/репозиторий")).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Параллельных загрузок"));
+            ui.add(egui::Slider::new(&mut self.cfg_draft.download_concurrency, 1..=32));
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            let can = self.busy == 0 && !self.cfg_draft.curseforge_api_key.trim().is_empty();
+            if ui.add_enabled(can, egui::Button::new(tr("Проверить ключ CurseForge"))).clicked() {
+                self.begin(tr("Проверка ключа CurseForge"));
+                let (http, key, n) = (self.core.http.clone(), self.cfg_draft.curseforge_api_key.clone(), self.notifier());
+                self.rt.spawn(async move {
+                    let res = ferrum_core::store::curseforge::check_key(&http, &key).await.map_err(|e| format!("{e:#}"));
+                    n.send(Msg::KeyChecked(res));
+                });
+            }
+            match &self.key_status {
+                Some(Ok(())) => {
+                    ui.colored_label(crate::theme::OK, tr("Ключ принят — CurseForge доступен"));
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(crate::theme::BAD, e);
+                }
+                None => {}
+            }
+        });
+        ui.checkbox(&mut self.cfg_draft.server_autorestart, tr("Перезапускать сервер после падения (не больше 3 раз за 10 минут)"));
+        ui.checkbox(&mut self.cfg_draft.auto_backup, tr("Делать резервную копию миров перед запуском игры и сервера (если миры менялись)"));
+        if self.cfg_draft.auto_backup {
+            ui.horizontal(|ui| {
+                ui.label(tr("Хранить копий (на каждую сборку/сервер)"));
+                ui.add(egui::Slider::new(&mut self.cfg_draft.backup_keep, 1..=30));
+            });
+        }
+        ui.checkbox(&mut self.cfg_draft.minimize_on_game, tr("Убирать лаунчер на время игры: в трей на Windows, иначе сворачивать (вернётся, когда игра закроется)"));
+        ui.checkbox(&mut self.cfg_draft.check_updates, tr("Проверять обновления лаунчера при запуске (без интернета пропускается)"));
+        ui.checkbox(&mut self.cfg_draft.show_snapshots, tr("Показывать снапшоты в списке версий (применится после перезапуска)"));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(tr("Сохранить")).clicked() {
+                self.core.config = self.cfg_draft.clone();
+                self.clear_store_results();
+                match self.core.config.save(&self.core.paths) {
+                    Ok(()) => self.status = tr("Настройки сохранены"),
+                    Err(e) => self.status = tf!("Не удалось сохранить: {}", format!("{:#}", e)),
+                }
+            }
+            if ui.button(tr("Папка данных лаунчера")).clicked() {
+                open_path(&self.core.paths.root);
+            }
+        });
+        ui.add_space(8.0);
+        ui.weak(tf!("Данные: {}", self.core.paths.root.display()));
+        ui.weak(tr("Вход через Microsoft не поддерживается: доступны вход через Ely.by и офлайн-ник (для локальных серверов и LAN)."));
+    }
+}

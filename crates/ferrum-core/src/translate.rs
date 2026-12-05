@@ -1,0 +1,155 @@
+//! Перевод описаний проектов через Gemini API (бесплатный ключ с aistudio.google.com).
+//! Переводятся тексты блоков; форматирование внутри абзаца (жирный, ссылки) в переводе упрощается.
+use crate::richtext::{Block, Span};
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+
+const MAX_BATCH_CHARS: usize = 5000;
+const MAX_BATCH_ITEMS: usize = 60;
+
+fn spans_text(s: &[Span]) -> String {
+    s.iter().map(|x| x.text.as_str()).collect()
+}
+
+/// Тексты блоков, которые нужно переводить (код и разделители пропускаются), с индексами блоков.
+pub fn collect_texts(blocks: &[Block]) -> Vec<(usize, String)> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| match b {
+            Block::Heading(_, s) | Block::Para(s) | Block::Item(_, s) | Block::Quote(s) => Some((i, spans_text(s))),
+            Block::Code(_) | Block::Rule | Block::Image(_) => None,
+        })
+        .filter(|(_, t)| !t.trim().is_empty())
+        .collect()
+}
+
+/// Подставляет переводы обратно: в блоке остаётся один фрагмент (стиль — по первому фрагменту).
+pub fn apply_translations(blocks: &[Block], tr: &[(usize, String)]) -> Vec<Block> {
+    let mut out = blocks.to_vec();
+    for (i, text) in tr {
+        let mk = |old: &[Span]| {
+            let first = old.first().cloned().unwrap_or_default();
+            vec![Span { text: text.clone(), bold: first.bold, italic: first.italic, code: false, link: None }]
+        };
+        if let Some(slot) = out.get_mut(*i) {
+            let new = match &*slot {
+                Block::Heading(n, s) => Block::Heading(*n, mk(s)),
+                Block::Para(s) => Block::Para(mk(s)),
+                Block::Item(d, s) => Block::Item(*d, mk(s)),
+                Block::Quote(s) => Block::Quote(mk(s)),
+                other => other.clone(),
+            };
+            *slot = new;
+        }
+    }
+    out
+}
+
+fn batches(items: &[(usize, String)]) -> Vec<Vec<(usize, String)>> {
+    let mut out: Vec<Vec<(usize, String)>> = vec![];
+    let mut cur: Vec<(usize, String)> = vec![];
+    let mut chars = 0;
+    for it in items {
+        let n = it.1.chars().count();
+        if !cur.is_empty() && (chars + n > MAX_BATCH_CHARS || cur.len() >= MAX_BATCH_ITEMS) {
+            out.push(std::mem::take(&mut cur));
+            chars = 0;
+        }
+        chars += n;
+        cur.push(it.clone());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Достаёт массив строк из ответа модели (она может обернуть JSON в ```).
+pub fn parse_array(text: &str) -> Result<Vec<String>> {
+    let t = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    let v: Value = serde_json::from_str(t).context("модель вернула не JSON")?;
+    let arr = v.as_array().ok_or_else(|| anyhow!("ожидался массив строк"))?;
+    Ok(arr.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
+}
+
+async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str, texts: &[String]) -> Result<Vec<String>> {
+    let prompt = format!(
+        "Translate every string of the JSON array below into {lang}. Keep Minecraft mod, item, block, brand and proper names \
+         in their usual form (do not translate names like Fabric, Forge, Sodium). Keep numbers, URLs and version numbers unchanged. \
+         Return ONLY a JSON array of strings with exactly {} items in the same order, no comments.\n\n{}",
+        texts.len(),
+        serde_json::to_string(texts)?
+    );
+    let body = json!({
+        "contents": [{ "parts": [{ "text": prompt }] }],
+        "generationConfig": { "temperature": 0.2, "responseMimeType": "application/json" }
+    });
+    let resp = c
+        .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
+        .header("x-goog-api-key", key)
+        .timeout(std::time::Duration::from_secs(90))
+        .json(&body)
+        .send()
+        .await?;
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = v["error"]["message"].as_str().unwrap_or("");
+        bail!("Gemini ответил {status}: {msg}");
+    }
+    let text = v["candidates"][0]["content"]["parts"][0]["text"].as_str().ok_or_else(|| anyhow!("пустой ответ Gemini"))?;
+    let arr = parse_array(text)?;
+    if arr.len() != texts.len() {
+        bail!("Gemini вернул {} строк вместо {}", arr.len(), texts.len());
+    }
+    Ok(arr)
+}
+
+/// Переводит описание на `lang` («Russian» / «English»).
+pub async fn translate_blocks(c: &reqwest::Client, key: &str, model: &str, lang: &str, blocks: &[Block]) -> Result<Vec<Block>> {
+    if key.trim().is_empty() {
+        bail!("для перевода нужен ключ Gemini API (бесплатный, aistudio.google.com) — вставьте его в «Настройках»");
+    }
+    let items = collect_texts(blocks);
+    let mut done: Vec<(usize, String)> = vec![];
+    for batch in batches(&items) {
+        let texts: Vec<String> = batch.iter().map(|(_, t)| t.clone()).collect();
+        let res = translate_batch(c, key.trim(), model.trim(), lang, &texts).await?;
+        done.extend(batch.iter().map(|(i, _)| *i).zip(res));
+    }
+    Ok(apply_translations(blocks, &done))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::richtext::from_markdown;
+
+    #[test]
+    fn collect_and_apply() {
+        let b = from_markdown("# Title\n\nHello **world**\n\n```\ncode\n```\n\n- item\n");
+        let items = collect_texts(&b);
+        assert_eq!(items.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec!["Title", "Hello world", "item"]);
+        let tr: Vec<(usize, String)> = items.iter().map(|(i, t)| (*i, format!("[{t}]"))).collect();
+        let out = apply_translations(&b, &tr);
+        assert!(matches!(&out[0], Block::Heading(1, s) if s[0].text == "[Title]"));
+        assert!(matches!(&out[1], Block::Para(s) if s.len() == 1 && s[0].text == "[Hello world]"));
+        assert_eq!(out[2], Block::Code("code".into()));
+        assert!(matches!(&out[3], Block::Item(0, s) if s[0].text == "[item]"));
+    }
+
+    #[test]
+    fn parse_model_output() {
+        assert_eq!(parse_array("```json\n[\"а\", \"б\"]\n```").unwrap(), vec!["а", "б"]);
+        assert!(parse_array("не json").is_err());
+    }
+
+    #[test]
+    fn batching_limits() {
+        let items: Vec<(usize, String)> = (0..130).map(|i| (i, "x".into())).collect();
+        let b = batches(&items);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b.iter().map(|x| x.len()).sum::<usize>(), 130);
+    }
+}

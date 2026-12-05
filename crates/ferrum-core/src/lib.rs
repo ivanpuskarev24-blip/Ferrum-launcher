@@ -1,0 +1,25 @@
+//! Ferrum core — вся логика лаунчера без GUI.
+pub mod auth;
+pub mod backup;
+pub mod config;
+pub mod crash;
+pub mod custom_pack;
+pub mod http;
+pub mod instance;
+pub mod java;
+pub mod loaders;
+pub mod modpack;
+pub mod mods;
+pub mod net;
+pub mod mojang;
+pub mod paths;
+pub mod play;
+pub mod process;
+pub mod progress;
+pub mod richtext;
+pub mod server;
+pub mod store;
+pub mod translate;
+pub mod updater;
+pub mod util;
+pub use play::Core;
