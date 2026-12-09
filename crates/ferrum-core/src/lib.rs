@@ -5,6 +5,8 @@ pub mod config;
 pub mod crash;
 pub mod custom_pack;
 pub mod http;
+pub mod i18n;
+mod i18n_en;
 pub mod instance;
 pub mod java;
 pub mod loaders;

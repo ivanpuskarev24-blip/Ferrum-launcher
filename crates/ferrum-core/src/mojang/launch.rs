@@ -165,7 +165,7 @@ pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
         .json
         .main_class
         .clone()
-        .ok_or_else(|| anyhow!("у версии {} нет mainClass", r.id))?;
+        .ok_or_else(|| anyhow!("{}", crate::tf!("у версии {} нет mainClass", r.id)))?;
     args.push(main);
 
     let mut game: Vec<String> = if let Some(a) = &r.json.arguments {
@@ -173,7 +173,7 @@ pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
     } else if let Some(m) = &r.json.minecraft_arguments {
         m.split_whitespace().map(|s| s.to_string()).collect()
     } else {
-        return Err(anyhow!("у версии {} нет аргументов запуска", r.id));
+        return Err(anyhow!("{}", crate::tf!("у версии {} нет аргументов запуска", r.id)));
     };
     game = game.into_iter().map(|s| subst(&s, &vars)).collect();
     if r.json.arguments.is_none() {
@@ -206,7 +206,7 @@ pub fn spawn(cmd: &LaunchCommand) -> Result<GameProcess> {
     hide_window(&mut c);
     let mut child = c
         .spawn()
-        .with_context(|| format!("не удалось запустить {}", cmd.program.display()))?;
+        .with_context(|| crate::tf!("не удалось запустить {}", cmd.program.display()))?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     if let Some(out) = child.stdout.take() {
         tokio::spawn(pump_lines(out, tx.clone()));

@@ -86,7 +86,7 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
 
 /// То же с прогрессом: «файлов распаковано N из M».
 pub fn extract_zip_with_progress(archive: &Path, dest: &Path, progress: Option<&crate::progress::SharedProgress>) -> Result<()> {
-    let file = fs::File::open(archive).with_context(|| format!("открытие {}", archive.display()))?;
+    let file = fs::File::open(archive).with_context(|| crate::tf!("открытие {}", archive.display()))?;
     let mut zip = zip::ZipArchive::new(io::BufReader::new(file))?;
     if let Some(p) = progress {
         p.add_files(zip.len() as u64);
@@ -124,6 +124,19 @@ pub fn bytes_contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Путь `.../name.ext.tmp-suffix` без потери исходного расширения.
+/// Записывает файл атомарно (во временный файл, затем переименование): сбой посреди записи не портит старую копию.
+/// На Unix доступ только владельцу (файлы с токенами и настройками).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = with_suffix(path, ".tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path)
+}
+
 pub fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(suffix);

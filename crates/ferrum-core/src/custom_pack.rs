@@ -13,6 +13,8 @@ use crate::util::{extract_zip_with_progress, now_secs};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use crate::tf;
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanKind {
@@ -243,13 +245,13 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
     if let Some(f) = &found {
         if f != root {
             let rel = f.strip_prefix(root).unwrap_or(f);
-            a.notes.push(format!("Нашёл папку игры внутри архива: {}", rel.display()));
+            a.notes.push(tf!("Нашёл папку игры внутри архива: {}", rel.display()));
         }
     } else if has_jars(root) {
         a.mods_in_root = true;
-        a.notes.push("В архиве только файлы модов без папок — положу их в папку mods".into());
+        a.notes.push(tr("В архиве только файлы модов без папок — положу их в папку mods"));
     } else {
-        a.warnings.push("Не нашёл ни папки mods, ни config — возможно, это не сборка".into());
+        a.warnings.push(tr("Не нашёл ни папки mods, ни config — возможно, это не сборка"));
     }
 
     // 1. точные метаданные (Prism/MultiMC, приложение CurseForge)
@@ -260,7 +262,7 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
         meta_mc = m;
         meta_loader = l;
         if meta_mc.is_some() {
-            a.notes.push("Версии взяты из экспорта Prism/MultiMC".into());
+            a.notes.push(tr("Версии взяты из экспорта Prism/MultiMC"));
         }
     }
     if meta_mc.is_none() {
@@ -269,7 +271,7 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
             meta_mc = m;
             meta_loader = l;
             if meta_mc.is_some() {
-                a.notes.push("Версии взяты из экспорта приложения CurseForge".into());
+                a.notes.push(tr("Версии взяты из экспорта приложения CurseForge"));
             }
         }
     }
@@ -297,9 +299,9 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
         if let Some((v, n)) = ranked.first() {
             a.mc_version = Some((*v).clone());
             a.mc_confident = **n >= 3 && (**n as f32) >= 0.35 * total as f32;
-            a.notes.push(format!("Версия Minecraft {v} — по метаданным {n} модов"));
+            a.notes.push(tf!("Версия Minecraft {} — по метаданным {} модов", v, n));
             if !a.mc_confident {
-                a.warnings.push(format!("Версию Minecraft определил неуверенно ({v}) — проверьте её перед установкой"));
+                a.warnings.push(tf!("Версию Minecraft определил неуверенно ({}) — проверьте её перед установкой", v));
             }
         }
     }
@@ -318,20 +320,20 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
         let best = cnt.iter().max_by(|x, y| x.1.cmp(y.1).then((*x.0 as u8).cmp(&(*y.0 as u8)))).map(|(l, _)| *l);
         a.loader = best;
         if let Some(l) = best {
-            a.notes.push(format!("Загрузчик {} — по файлам модов", l.label()));
+            a.notes.push(tf!("Загрузчик {} — по файлам модов", l.label()));
         }
     }
     if a.loader.is_none() {
         let minor = a.mc_version.as_deref().and_then(|v| v.split('.').nth(1)).and_then(|x| x.parse::<u32>().ok());
         if minor.map(|m| m <= 12).unwrap_or(false) && a.mod_count > 0 {
             a.loader = Some(Loader::Forge);
-            a.notes.push("Для такой старой версии моды работают только на Forge".into());
+            a.notes.push(tr("Для такой старой версии моды работают только на Forge"));
         }
     }
     if let (Some(l), true) = (a.loader, a.mod_count > 0) {
         let bad = mods.iter().filter(|m| !m.loaders.is_empty() && !m.supports(l) && !(l == Loader::NeoForge && m.loaders.contains(&Loader::Forge))).count();
         if bad > 0 {
-            a.warnings.push(format!("{bad} модов не подходят для загрузчика {} — возможно, выбран не тот загрузчик", l.label()));
+            a.warnings.push(tf!("{} модов не подходят для загрузчика {} — возможно, выбран не тот загрузчик", bad, l.label()));
         }
     }
 
@@ -347,7 +349,7 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
     }
     a.icon = find_icon(&dirs);
     if a.icon.is_some() {
-        a.notes.push("Нашёл картинку сборки — поставлю на аватар".into());
+        a.notes.push(tr("Нашёл картинку сборки — поставлю на аватар"));
     }
 
     if looks_like_server(&a.game_root) || looks_like_server(root) {
@@ -357,7 +359,7 @@ pub fn analyze_dir(root: &Path, known_mc: &HashSet<String>) -> Analysis {
             hint = detect_server_core(root);
         }
         a.server_hint = hint;
-        a.notes.push("Похоже на серверную сборку — её можно поставить как локальный сервер".into());
+        a.notes.push(tr("Похоже на серверную сборку — её можно поставить как локальный сервер"));
     }
     a
 }
@@ -369,7 +371,7 @@ fn guess_name(source: &Path) -> String {
         source.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
     };
     let n = n.trim().to_string();
-    if n.is_empty() { "Моя сборка".into() } else { n }
+    if n.is_empty() { tr("Моя сборка") } else { n }
 }
 
 fn zip_total_size(src: &Path) -> Result<u64> {
@@ -394,20 +396,20 @@ fn unpack_rar(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
     let mut total = 0u64;
     let mut archive = unrar_ng::Archive::new(src)
         .open_for_processing()
-        .map_err(|e| anyhow!("не удалось открыть RAR: {e}"))?;
+        .map_err(|e| anyhow!("{}", tf!("не удалось открыть RAR: {}", e)))?;
     loop {
-        let Some(header) = archive.read_header().map_err(|e| anyhow!("RAR повреждён или не читается: {e}"))? else { break };
+        let Some(header) = archive.read_header().map_err(|e| anyhow!("{}", tf!("RAR повреждён или не читается: {}", e)))? else { break };
         let (is_file, encrypted, size, name) = {
             let e = header.entry();
             (e.is_file(), e.is_encrypted(), e.unpacked_size, e.filename.to_string_lossy().to_string())
         };
         if encrypted {
-            bail!("архив защищён паролем — распакуйте его вручную (с паролем) и перетащите папку в лаунчер");
+            bail!("{}", tr("архив защищён паролем — распакуйте его вручную (с паролем) и перетащите папку в лаунчер"));
         }
         archive = if is_file {
             total = total.saturating_add(size);
             if total > MAX_UNPACKED {
-                bail!("архив слишком большой после распаковки ({} ГБ)", total / 1024 / 1024 / 1024);
+                bail!("{}", tf!("архив слишком большой после распаковки ({} ГБ)", total / 1024 / 1024 / 1024));
             }
             p.file_done();
             match modpack::safe_rel(&name) {
@@ -416,7 +418,7 @@ fn unpack_rar(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
                     if let Some(parent) = out.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    header.extract_to(&out).map_err(|e| anyhow!("не удалось распаковать {name}: {e}"))?
+                    header.extract_to(&out).map_err(|e| anyhow!("{}", tf!("не удалось распаковать {}: {}", name, e)))?
                 }
                 None => header.skip().map_err(|e| anyhow!("RAR: {e}"))?,
             }
@@ -431,27 +433,27 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     let l = src.to_string_lossy().to_lowercase();
     if l.ends_with(".7z") {
-        p.set_label("Распаковка 7z (для этого формата процент недоступен)");
-        sevenz_rust2::decompress_file(src, dst).map_err(|e| anyhow!("не удалось распаковать 7z: {e}"))?;
+        p.set_label(&tr("Распаковка 7z (для этого формата процент недоступен)"));
+        sevenz_rust2::decompress_file(src, dst).map_err(|e| anyhow!("{}", tf!("не удалось распаковать 7z: {}", e)))?;
     } else if l.ends_with(".rar") {
-        p.set_label("Распаковка RAR");
+        p.set_label(&tr("Распаковка RAR"));
         unpack_rar(src, dst, p)?;
     } else {
-        let total = zip_total_size(src).context("не удалось прочитать архив (он повреждён или это не ZIP)")?;
+        let total = zip_total_size(src).with_context(|| tr("не удалось прочитать архив (он повреждён или это не ZIP)"))?;
         if total > 12 * 1024 * 1024 * 1024 {
-            bail!("архив слишком большой после распаковки ({} ГБ)", total / 1024 / 1024 / 1024);
+            bail!("{}", tf!("архив слишком большой после распаковки ({} ГБ)", total / 1024 / 1024 / 1024));
         }
-        p.set_label("Распаковка архива");
-        extract_zip_with_progress(src, dst, Some(p)).context("не удалось распаковать архив")?;
+        p.set_label(&tr("Распаковка архива"));
+        extract_zip_with_progress(src, dst, Some(p)).with_context(|| tr("не удалось распаковать архив"))?;
     }
     Ok(())
 }
 
 /// Шаг 1: понять, что за сборка. Архив распаковывается во временную папку.
 pub async fn prepare(core: &Core, source: &Path, p: &SharedProgress) -> Result<CustomPlan> {
-    p.reset("Анализ сборки");
+    p.reset(&tr("Анализ сборки"));
     if !source.exists() {
-        bail!("не найдено: {}", source.display());
+        bail!("{}", tf!("не найдено: {}", source.display()));
     }
     let name = guess_name(source);
     let lower = source.to_string_lossy().to_lowercase();
@@ -471,7 +473,7 @@ pub async fn prepare(core: &Core, source: &Path, p: &SharedProgress) -> Result<C
                 loader_version: if spec.loader_version.is_empty() { None } else { Some(spec.loader_version.clone()) },
                 icon: None,
                 mod_count: spec.files.len(),
-                notes: vec![format!(
+                notes: vec![tf!(
                     "Распознал готовую сборку {} — установлю по её описанию",
                     if kind == PlanKind::Modrinth { "Modrinth" } else { "CurseForge" }
                 )],
@@ -485,7 +487,7 @@ pub async fn prepare(core: &Core, source: &Path, p: &SharedProgress) -> Result<C
         (source.to_path_buf(), None)
     } else {
         let st = core.paths.cache_dir().join("unpack").join(format!("{}-{}", now_secs(), std::process::id()));
-        p.reset("Распаковка архива");
+        p.reset(&tr("Распаковка архива"));
         let (s, d, pp) = (source.to_path_buf(), st.clone(), p.clone());
         let r = tokio::task::spawn_blocking(move || unpack_archive(&s, &d, &pp)).await?;
         if let Err(e) = r {
@@ -494,7 +496,7 @@ pub async fn prepare(core: &Core, source: &Path, p: &SharedProgress) -> Result<C
         }
         (st.clone(), Some(st))
     };
-    p.reset("Анализ сборки: определяю версию игры, загрузчик, картинку…");
+    p.reset(&tr("Анализ сборки: определяю версию игры, загрузчик, картинку…"));
     let known: HashSet<String> = crate::mojang::manifest::load_manifest(&core.paths, &core.http)
         .await
         .map(|m| m.versions.into_iter().map(|v| v.id).collect())
@@ -712,18 +714,18 @@ async fn install_inner(core: &Core, plan: &CustomPlan, choice: &InstallChoice, p
     let inst = core.create_instance(&choice.name, &choice.mc_version, choice.loader, lv, p).await?;
     let game_dir = instance::game_dir(&core.paths, &inst.id);
 
-    p.reset("Раскладываю файлы сборки по папкам");
+    p.reset(&tr("Раскладываю файлы сборки по папкам"));
     let (src, dst, mir, pp) = (plan.game_root.clone(), game_dir.clone(), plan.mods_in_root, p.clone());
     let copied = tokio::task::spawn_blocking(move || copy_files(&src, &dst, mir, false, Some(&pp))).await??;
 
     let mut notes = plan.notes.clone();
     let mut warnings = plan.warnings.clone();
-    notes.push(format!("Скопировано файлов: {copied}"));
+    notes.push(tf!("Скопировано файлов: {}", copied));
 
     if let Some(icon) = &plan.icon {
         match instance::set_icon_from_file(&core.paths, &inst.id, icon) {
-            Ok(()) => notes.push("Картинка сборки установлена на аватар".into()),
-            Err(e) => warnings.push(format!("Не удалось использовать картинку: {e:#}")),
+            Ok(()) => notes.push(tr("Картинка сборки установлена на аватар")),
+            Err(e) => warnings.push(tf!("Не удалось использовать картинку: {}", format!("{e:#}"))),
         }
     }
 
@@ -751,7 +753,7 @@ async fn install_inner(core: &Core, plan: &CustomPlan, choice: &InstallChoice, p
         let mut settings = crash::RepairSettings::default();
         let rep = crash::apply_local(&dups, &mods_dir, &game_dir.join("config"), &mut settings);
         for d in rep.done {
-            notes.push(format!("{d} (дубликат, можно включить обратно в списке модов)"));
+            notes.push(tf!("{} (дубликат, можно включить обратно в списке модов)", d));
         }
     }
     Ok(ImportReport { instance: inst, installed: copied, overrides: 0, manual: warnings, notes })
@@ -765,7 +767,7 @@ pub async fn install_server_pack(core: &Core, plan: &CustomPlan, choice: &Server
 }
 
 async fn install_server_inner(core: &Core, plan: &CustomPlan, choice: &ServerChoice, p: &SharedProgress) -> Result<ServerImport> {
-    p.reset("Создание сервера");
+    p.reset(&tr("Создание сервера"));
     let core_version = choice.core_version.clone().or_else(|| if Some(choice.core) == plan.server_hint.core { plan.server_hint.core_version.clone() } else { None });
     // версия ядра из сборки приводится к формату списка версий
     let core_version = match (&core_version, choice.core.loader()) {
@@ -780,20 +782,20 @@ async fn install_server_inner(core: &Core, plan: &CustomPlan, choice: &ServerCho
         entry.memory_mb = mb.clamp(1024, crate::play::max_memory_mb().max(2048));
         server::save(&core.paths, &entry)?;
     }
-    core.install_server(&entry, p).await.map_err(|e| anyhow!("сервер «{}» создан, но ядро не установилось: {e:#}", entry.name))?;
+    core.install_server(&entry, p).await.map_err(|e| anyhow!("{}", tf!("сервер «{}» создан, но ядро не установилось: {}", entry.name, format!("{e:#}"))))?;
 
-    p.reset("Раскладываю файлы сервера по папкам");
+    p.reset(&tr("Раскладываю файлы сервера по папкам"));
     let dir = server::data_dir(&core.paths, &entry.id);
     let (src, dst, pp) = (plan.game_root.clone(), dir.clone(), p.clone());
     let copied = tokio::task::spawn_blocking(move || copy_files(&src, &dst, false, true, Some(&pp))).await??;
     std::fs::create_dir_all(dir.join("mods"))?;
 
     let mut notes = plan.notes.clone();
-    notes.push(format!("Скопировано файлов: {copied}"));
-    notes.push(format!("Ядро {} установлено лаунчером; EULA нужно принять самому", entry.core.info().name));
+    notes.push(tf!("Скопировано файлов: {}", copied));
+    notes.push(tf!("Ядро {} установлено лаунчером; EULA нужно принять самому", entry.core.info().name));
     let mut warnings = plan.warnings.clone();
     if plan.server_hint.core.is_some() && plan.server_hint.core != Some(choice.core) {
-        warnings.push("Выбранное ядро отличается от того, что было в сборке — моды могут не запуститься".into());
+        warnings.push(tr("Выбранное ядро отличается от того, что было в сборке — моды могут не запуститься"));
     }
     Ok(ServerImport { entry, copied, notes, warnings })
 }

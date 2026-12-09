@@ -1,4 +1,4 @@
-use crate::tf;
+use ferrum_core::tf;
 use crate::i18n::tr;
 use eframe::egui;
 use ferrum_core::config::Config;

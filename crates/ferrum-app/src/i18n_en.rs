@@ -1,5 +1,16 @@
 //! Английские строки интерфейса (ключ — русский текст из кода).
 pub const EN_DICT: &[(&str, &str)] = &[
+    ("Ferrum: мир друга", "Ferrum: friend's world"),
+    ("Короткий код (если у друга длинный не вставляется):", "Short code (if your friend can't paste the long one):"),
+    ("Копировать короткий", "Copy short"),
+    ("Путь: напрямую, задержка {} мс", "Path: direct, latency {} ms"),
+    ("Путь: через relay-сервер (медленнее), задержка {} мс", "Path: via relay server (slower), latency {} ms"),
+    ("Путь: определяется…", "Path: detecting…"),
+    ("Соединение восстановлено автоматически: {} раз", "Connection restored automatically: {} time(s)"),
+    ("Соединение потеряно и не восстановилось — отключитесь и подключитесь заново", "Connection lost and could not be restored — disconnect and connect again"),
+    ("хост не отвечает (90 с) — проверьте код и что хост открыл доступ", "the host is not responding (90 s) — check the code and that the host has opened access"),
+    ("По числу включённых модов и объёму памяти компьютера", "Based on the number of enabled mods and the computer's memory"),
+    ("сервер «{}» создан, но установка не завершилась: {}", "server \"{}\" was created but the installation did not finish: {}"),
     ("API-ключ CurseForge", "CurseForge API key"),
     ("JVM-аргументы", "JVM arguments"),
     ("JVM-аргументы по умолчанию", "Default JVM arguments"),
@@ -141,6 +152,7 @@ pub const EN_DICT: &[(&str, &str)] = &[
     ("Слева: «Новый сервер» — выберите ядро — у каждого есть описание.", "On the left: \"New server\" — choose a core; each has a description."),
     ("Сначала создайте или выберите сборку, потом перетащите картинку", "First create or select a pack, then drag the image"),
     ("Снижает потребление оперативной памяти модами и игрой.", "Reduces memory usage by mods and the game."),
+    // (старая формулировка заменена)
     ("Соединение потеряно — отключитесь и подключитесь заново", "Connection lost — disconnect and connect again"),
     ("Создайте локальный сервер", "Create a local server"),
     ("Создайте первую сборку", "Create your first pack"),

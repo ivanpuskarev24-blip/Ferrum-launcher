@@ -297,7 +297,7 @@ impl Store {
         progress: &SharedProgress,
     ) -> Result<InstallResult> {
         if ctx.kind == ProjectKind::Mod && ctx.loader == Loader::Vanilla && ctx.plugin_core.is_none() {
-            bail!("у цели нет загрузчика модов (Vanilla) — выберите Fabric/Forge/… или ядро с плагинами");
+            bail!("{}", crate::i18n::tr("у цели нет загрузчика модов (Vanilla) — выберите Fabric/Forge/… или ядро с плагинами"));
         }
         let mut manifest = ModsManifest::load(ctx.manifest_path);
         let mut visited = HashSet::new();
@@ -310,7 +310,7 @@ impl Store {
     /// Ставит конкретную версию (файл) мода, выбранную пользователем, и обязательные зависимости.
     pub async fn install_mod_file(&self, file: &StoreFile, ctx: &InstallCtx<'_>, with_deps: bool, progress: &SharedProgress) -> Result<InstallResult> {
         if ctx.kind == ProjectKind::Mod && ctx.loader == Loader::Vanilla && ctx.plugin_core.is_none() {
-            bail!("у цели нет загрузчика модов (Vanilla) — выберите Fabric/Forge/… или ядро с плагинами");
+            bail!("{}", crate::i18n::tr("у цели нет загрузчика модов (Vanilla) — выберите Fabric/Forge/… или ядро с плагинами"));
         }
         let mut manifest = ModsManifest::load(ctx.manifest_path);
         let mut visited = HashSet::new();
@@ -346,7 +346,7 @@ impl Store {
             let best = match &forced {
                 Some(f) => f,
                 None => best_file(&files).ok_or_else(|| {
-                    anyhow!("нет версии для Minecraft {} / {} в {}", ctx.mc_version, ctx.loader.label(), source.label())
+                    anyhow!("{}", crate::tf!("нет версии для Minecraft {} / {} в {}", ctx.mc_version, ctx.loader.label(), source.label()))
                 })?,
             };
             let proj = self.project(source, project_id).await.ok();
@@ -361,7 +361,7 @@ impl Store {
                 res.manual.push(proj.map(|p| p.page_url).unwrap_or_else(|| best.file_name.clone()));
                 return Ok(());
             };
-            progress.set_label(&format!("Установка {}", best.file_name));
+            progress.set_label(&crate::tf!("Установка {}", best.file_name));
             let dest = ctx.mods_dir.join(&best.file_name);
             std::fs::create_dir_all(ctx.mods_dir)?;
             // обновление: убираем прежнюю версию этого же проекта
@@ -404,7 +404,7 @@ impl Store {
                         .install_inner(source, &dep, ctx, with_deps, None, depth + 1, visited, manifest, res, progress)
                         .await
                     {
-                        res.manual.push(format!("зависимость {dep}: {e}"));
+                        res.manual.push(crate::tf!("зависимость {}: {}", dep, e));
                     }
                 }
             }
@@ -451,7 +451,7 @@ impl Store {
                 return self.install_mod(Source::CurseForge, &p.id, ctx, true, progress).await;
             }
         }
-        bail!("мод «{mod_id}» не найден в магазинах для {} / {}", ctx.mc_version, ctx.loader.label())
+        bail!("{}", crate::tf!("мод «{}» не найден в магазинах для {} / {}", mod_id, ctx.mc_version, ctx.loader.label()))
     }
 }
 

@@ -44,8 +44,8 @@ pub fn version_json_path(paths: &Paths, id: &str) -> PathBuf {
 
 pub fn read_version_json(paths: &Paths, id: &str) -> Result<VersionJson> {
     let p = version_json_path(paths, id);
-    let s = std::fs::read_to_string(&p).with_context(|| format!("нет файла версии {}", p.display()))?;
-    serde_json::from_str(&s).with_context(|| format!("не удалось разобрать {}", p.display()))
+    let s = std::fs::read_to_string(&p).with_context(|| crate::tf!("нет файла версии {}", p.display()))?;
+    serde_json::from_str(&s).with_context(|| crate::tf!("не удалось разобрать {}", p.display()))
 }
 
 async fn ensure_version_json(
@@ -57,7 +57,7 @@ async fn ensure_version_json(
     let p = version_json_path(paths, id);
     if !p.exists() {
         let entry = manifest.and_then(|m| m.find(id)).ok_or_else(|| {
-            anyhow!("версия {id} не установлена, а в манифесте Mojang её нет (нужен интернет)")
+            anyhow!("{}", crate::tf!("версия {} не установлена, а в манифесте Mojang её нет (нужен интернет)", id))
         })?;
         http::download_file(c, &entry.url, &p, entry.sha1.as_deref(), None).await?;
     }
@@ -76,7 +76,7 @@ pub async fn resolve(
     let mut cur = id.to_string();
     loop {
         if ids.len() > 6 {
-            bail!("слишком глубокая цепочка inheritsFrom у {id}");
+            bail!("{}", crate::tf!("слишком глубокая цепочка inheritsFrom у {}", id));
         }
         let j = ensure_version_json(paths, c, manifest, &cur).await?;
         let parent = j.inherits_from.clone();
@@ -88,7 +88,7 @@ pub async fn resolve(
         }
     }
     let base_id = ids.last().cloned().unwrap_or_else(|| id.to_string());
-    let mut merged = chain.pop().ok_or_else(|| anyhow!("пустая цепочка версий"))?;
+    let mut merged = chain.pop().ok_or_else(|| anyhow!("{}", crate::i18n::tr("пустая цепочка версий")))?;
     while let Some(child) = chain.pop() {
         merged = child.merge_parent(merged);
     }
@@ -181,7 +181,7 @@ fn lib_native_file(lib: &Library, env: &RuleEnv) -> Option<LibFile> {
 fn extract_natives(jars: &[(PathBuf, Vec<String>)], dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     for (jar, exclude) in jars {
-        let f = std::fs::File::open(jar).with_context(|| format!("открытие {}", jar.display()))?;
+        let f = std::fs::File::open(jar).with_context(|| crate::tf!("открытие {}", jar.display()))?;
         let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f))?;
         for i in 0..zip.len() {
             let mut e = zip.by_index(i)?;
@@ -219,7 +219,7 @@ pub async fn prepare(
     concurrency: usize,
     progress: &SharedProgress,
 ) -> Result<ResolvedVersion> {
-    progress.set_label(&format!("Minecraft {id}: чтение описания версии"));
+    progress.set_label(&crate::tf!("Minecraft {}: чтение описания версии", id));
     let (json, base_id) = resolve(paths, c, manifest, id).await?;
     let env = RuleEnv::current(HashMap::new());
 
@@ -257,7 +257,7 @@ pub async fn prepare(
             .downloads
             .as_ref()
             .and_then(|d| d.client.as_ref())
-            .ok_or_else(|| anyhow!("у версии {id} нет ссылки на клиентский jar"))?;
+            .ok_or_else(|| anyhow!("{}", crate::tf!("у версии {} нет ссылки на клиентский jar", id)))?;
         jobs.push(DownloadJob {
             urls: vec![d.url.clone()],
             dest: client_jar.clone(),
@@ -268,11 +268,11 @@ pub async fn prepare(
     classpath.push(client_jar.clone());
 
     // Ассеты
-    let ai = json.asset_index.clone().ok_or_else(|| anyhow!("у версии {id} нет assetIndex"))?;
+    let ai = json.asset_index.clone().ok_or_else(|| anyhow!("{}", crate::tf!("у версии {} нет assetIndex", id)))?;
     let index_path = paths.assets_dir().join("indexes").join(format!("{}.json", ai.id));
     http::download_file(c, &ai.url, &index_path, ai.sha1.as_deref(), None).await?;
     let index: AssetIndex = serde_json::from_str(&std::fs::read_to_string(&index_path)?)
-        .context("разбор индекса ассетов")?;
+        .context(crate::i18n::tr("разбор индекса ассетов"))?;
     let mut seen_hash: HashSet<&str> = HashSet::new();
     for obj in index.objects.values() {
         if obj.hash.len() < 3 || !seen_hash.insert(obj.hash.as_str()) {
@@ -306,7 +306,7 @@ pub async fn prepare(
     }
 
     if !jobs.is_empty() {
-        progress.set_label(&format!("Скачивание Minecraft {id}: библиотеки, клиент, ресурсы"));
+        progress.set_label(&crate::tf!("Скачивание Minecraft {}: библиотеки, клиент, ресурсы", id));
         http::download_all(c, jobs, concurrency, progress).await?;
     }
 
@@ -373,7 +373,7 @@ pub async fn ensure_vanilla_jar(
             .downloads
             .as_ref()
             .and_then(|d| d.client.as_ref())
-            .ok_or_else(|| anyhow!("у версии {mc} нет клиентского jar"))?;
+            .ok_or_else(|| anyhow!("{}", crate::tf!("у версии {} нет клиентского jar", mc)))?;
         http::download_file(c, &d.url, &jar, d.sha1.as_deref(), None).await?;
     }
     Ok(json)

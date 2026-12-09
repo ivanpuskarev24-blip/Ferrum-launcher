@@ -114,7 +114,7 @@ pub async fn install(
     if let Some(id) = find_existing(paths, loader, mc, lv) {
         return Ok(id);
     }
-    progress.set_label(&format!("Загрузка установщика {}", loader.label()));
+    progress.set_label(&crate::tf!("Загрузка установщика {}", loader.label()));
     let (url, fname) = installer_url(loader, mc, lv);
     let installer = paths.cache_dir().join(fname);
     http::download_file(c, &url, &installer, None, Some(progress)).await?;
@@ -125,13 +125,13 @@ pub async fn install(
         return tokio::task::spawn_blocking(move || install_legacy(&p, &i, &mc)).await?;
     }
 
-    progress.set_label("Подготовка Minecraft для установщика");
+    progress.set_label(&crate::i18n::tr("Подготовка Minecraft для установщика"));
     install::ensure_vanilla_jar(paths, c, manifest, mc).await?;
     let profiles = paths.root.join("launcher_profiles.json");
     if !profiles.exists() {
         std::fs::write(&profiles, r#"{"profiles":{},"settings":{},"version":3}"#)?;
     }
-    progress.set_label(&format!("Установка {} (может занять несколько минут)", loader.label()));
+    progress.set_label(&crate::tf!("Установка {} (может занять несколько минут)", loader.label()));
     let mut cmd = tokio::process::Command::new(java);
     cmd.arg("-jar")
         .arg(&installer)
@@ -142,18 +142,21 @@ pub async fn install(
     hide_window(&mut cmd);
     let out = tokio::time::timeout(Duration::from_secs(900), cmd.output())
         .await
-        .map_err(|_| anyhow!("установщик {} завис (15 минут)", loader.label()))?
-        .with_context(|| format!("не удалось запустить Java: {}", java.display()))?;
+        .map_err(|_| anyhow!("{}", crate::tf!("установщик {} завис (15 минут)", loader.label())))?
+        .with_context(|| crate::tf!("не удалось запустить Java: {}", java.display()))?;
     if let Some(id) = find_existing(paths, loader, mc, lv) {
         return Ok(id);
     }
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let tail: Vec<&str> = text.lines().rev().take(15).collect();
     bail!(
-        "установщик {} завершился без результата (код {:?}):\n{}",
-        loader.label(),
-        out.status.code(),
-        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        "{}",
+        crate::tf!(
+            "установщик {} завершился без результата (код {}):\n{}",
+            loader.label(),
+            format!("{:?}", out.status.code()),
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        )
     )
 }
 
@@ -162,7 +165,7 @@ fn install_legacy(paths: &Paths, installer: &Path, mc: &str) -> Result<String> {
     let f = std::fs::File::open(installer)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f))?;
     let profile: serde_json::Value = {
-        let mut e = zip.by_name("install_profile.json").context("в установщике нет install_profile.json")?;
+        let mut e = zip.by_name("install_profile.json").context(crate::i18n::tr("в установщике нет install_profile.json"))?;
         let mut s = String::new();
         e.read_to_string(&mut s)?;
         serde_json::from_str(s.trim_start_matches('\u{feff}'))?
@@ -170,20 +173,20 @@ fn install_legacy(paths: &Paths, installer: &Path, mc: &str) -> Result<String> {
     let mut info = profile
         .get("versionInfo")
         .cloned()
-        .ok_or_else(|| anyhow!("install_profile.json без versionInfo (формат установщика не поддерживается)"))?;
-    let id = info["id"].as_str().ok_or_else(|| anyhow!("в versionInfo нет id"))?.to_string();
-    let install = profile.get("install").ok_or_else(|| anyhow!("в install_profile.json нет блока install"))?;
-    let lib_name = install["path"].as_str().ok_or_else(|| anyhow!("install.path отсутствует"))?;
-    let file_path = install["filePath"].as_str().ok_or_else(|| anyhow!("install.filePath отсутствует"))?;
+        .ok_or_else(|| anyhow!("{}", crate::i18n::tr("install_profile.json без versionInfo (формат установщика не поддерживается)")))?;
+    let id = info["id"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("в versionInfo нет id")))?.to_string();
+    let install = profile.get("install").ok_or_else(|| anyhow!("{}", crate::i18n::tr("в install_profile.json нет блока install")))?;
+    let lib_name = install["path"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("install.path отсутствует")))?;
+    let file_path = install["filePath"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("install.filePath отсутствует")))?;
 
     let dest: PathBuf = paths
         .libraries_dir()
-        .join(maven_path(lib_name).ok_or_else(|| anyhow!("некорректные координаты {lib_name}"))?);
+        .join(maven_path(lib_name).ok_or_else(|| anyhow!("{}", crate::tf!("некорректные координаты {}", lib_name)))?);
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
     }
     {
-        let mut e = zip.by_name(file_path).with_context(|| format!("в установщике нет {file_path}"))?;
+        let mut e = zip.by_name(file_path).with_context(|| crate::tf!("в установщике нет {}", file_path))?;
         let mut o = std::fs::File::create(&dest)?;
         std::io::copy(&mut e, &mut o)?;
     }

@@ -1,4 +1,4 @@
-use crate::tf;
+use ferrum_core::tf;
 use crate::i18n::tr;
 use crate::app::*;
 use crate::theme;
@@ -43,8 +43,8 @@ impl App {
         self.begin(tr("Подключение к другу"));
         let n = self.notifier();
         self.rt.spawn(async move {
-            let res = match tokio::time::timeout(Duration::from_secs(45), tunnel::join(&ticket, port)).await {
-                Err(_) => Err(tr("хост не отвечает (45 с) — проверьте код и что хост открыл доступ").to_string()),
+            let res = match tokio::time::timeout(Duration::from_secs(90), tunnel::join(&ticket, port)).await {
+                Err(_) => Err(tr("хост не отвечает (90 с) — проверьте код и что хост открыл доступ").to_string()),
                 Ok(Err(e)) => Err(format!("{e:#}")),
                 Ok(Ok(j)) => {
                     // мир друга появится в списке «Локальная сеть» без ввода адреса
@@ -77,6 +77,12 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut h.ticket.as_str()).desired_width(520.0).font(egui::TextStyle::Monospace));
                 if ui.button(tr("Копировать")).clicked() {
                     ui.ctx().copy_text(h.ticket.clone());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.small(tr("Короткий код (если у друга длинный не вставляется):"));
+                if ui.small_button(tr("Копировать короткий")).clicked() {
+                    ui.ctx().copy_text(h.short_ticket.clone());
                 }
             });
             ui.label(tf!("Сейчас подключений: {}", h.active.load(Ordering::Relaxed)));
@@ -122,11 +128,20 @@ impl App {
         if let Some(j) = &self.net_join {
             if j.alive.load(Ordering::Relaxed) {
                 ui.colored_label(theme::OK, tr("Подключено"));
+                match (j.path_kind(), j.rtt_ms()) {
+                    (tunnel::PathKind::Direct, Some(ms)) => ui.label(tf!("Путь: напрямую, задержка {} мс", ms)),
+                    (tunnel::PathKind::Relay, Some(ms)) => ui.label(tf!("Путь: через relay-сервер (медленнее), задержка {} мс", ms)),
+                    _ => ui.label(tr("Путь: определяется…")),
+                };
+                let rc = j.reconnects.load(Ordering::Relaxed);
+                if rc > 0 {
+                    ui.small(tf!("Соединение восстановлено автоматически: {} раз", rc));
+                }
                 ui.label(tf!("В Minecraft: «Сетевая игра» → «Прямое подключение» → localhost:{}", j.local_addr.port()));
                 ui.label(tr("Либо найдите «Ferrum: мир друга» в списке «Локальная сеть»."));
                 ui.label(tf!("Сейчас подключений: {}", j.active.load(Ordering::Relaxed)));
             } else {
-                ui.colored_label(theme::BAD, tr("Соединение потеряно — отключитесь и подключитесь заново"));
+                ui.colored_label(theme::BAD, tr("Соединение потеряно и не восстановилось — отключитесь и подключитесь заново"));
             }
             if ui.button(tr("Отключиться")).clicked() {
                 stop_join = true;

@@ -1,4 +1,4 @@
-use crate::tf;
+use ferrum_core::tf;
 use crate::i18n::tr;
 use crate::app::*;
 use crate::theme;
@@ -622,9 +622,9 @@ impl App {
         let cats = self.store_categories.get(&(self.store_source, kind)).cloned().unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Сортировка:"));
-            egui::ComboBox::from_id_salt("store_sort").selected_text(self.store_sort.label()).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("store_sort").selected_text(tr(self.store_sort.label())).show_ui(ui, |ui| {
                 for s in SortBy::ALL {
-                    changed |= ui.selectable_value(&mut self.store_sort, s, s.label()).changed();
+                    changed |= ui.selectable_value(&mut self.store_sort, s, tr(s.label())).changed();
                 }
             });
             if !cats.is_empty() {

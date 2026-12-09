@@ -38,8 +38,31 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
+/// Версия, вшитая при сборке (в CI из тега релиза через `FERRUM_VERSION`, иначе из Cargo.toml).
+fn built_version() -> Version {
+    option_env!("FERRUM_VERSION")
+        .and_then(parse_tag)
+        .or_else(|| Version::parse(env!("CARGO_PKG_VERSION")).ok())
+        .unwrap_or_else(|| Version::new(0, 0, 0))
+}
+
+fn installed_marker() -> std::path::PathBuf {
+    crate::paths::Paths::discover().root.join("installed_version.txt")
+}
+
+/// Версия, до которой этот лаунчер уже обновлял сам себя (если вшитая версия отстала от тега).
+fn installed_version() -> Option<Version> {
+    parse_tag(&std::fs::read_to_string(installed_marker()).ok()?)
+}
+
+/// Текущая версия: большая из вшитой и той, что записана после самообновления.
+/// Без этого exe, собранный с неподнятой версией в Cargo.toml, видел бы свой же релиз как «новый» вечно.
 pub fn current_version() -> Version {
-    Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 0, 0))
+    let built = built_version();
+    match installed_version() {
+        Some(v) if v > built => v,
+        _ => built,
+    }
 }
 
 /// `v1.2.3` → 1.2.3
@@ -125,7 +148,7 @@ fn file_sha256(p: &Path) -> Result<String> {
 /// Скачивает новый exe, сверяет SHA-256 (если он опубликован в релизе) и подменяет текущий файл.
 /// После успеха вызовите `restart_self()` и завершите процесс.
 pub async fn download_and_apply(c: &reqwest::Client, info: &UpdateInfo, progress: &SharedProgress) -> Result<()> {
-    progress.set_label(&format!("Скачивание обновления {}", info.tag));
+    progress.set_label(&crate::tf!("Скачивание обновления {}", info.tag));
     let tmp = std::env::temp_dir().join(format!("ferrum-update-{}.exe", info.version));
     let _ = std::fs::remove_file(&tmp);
     http::download_file(c, &info.asset_url, &tmp, None, Some(progress)).await?;
@@ -135,12 +158,18 @@ pub async fn download_and_apply(c: &reqwest::Client, info: &UpdateInfo, progress
             let got = file_sha256(&tmp)?;
             if got != exp {
                 let _ = std::fs::remove_file(&tmp);
-                bail!("контрольная сумма обновления не совпала — установка отменена");
+                bail!("{}", crate::i18n::tr("контрольная сумма обновления не совпала — установка отменена"));
             }
         }
     }
     self_replace::self_replace(&tmp)?;
     let _ = std::fs::remove_file(&tmp);
+    // Запоминаем установленную версию: новый exe может нести старый номер, и баннер не должен вернуться.
+    let m = installed_marker();
+    if let Some(dir) = m.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(m, info.version.to_string());
     Ok(())
 }
 

@@ -16,12 +16,12 @@ pub enum Side {
 }
 
 impl Side {
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Side::Both => "Клиент+сервер",
-            Side::Client => "Только клиент",
-            Side::Server => "Только сервер",
-            Side::Unknown => "Не определён",
+            Side::Both => crate::i18n::tr("Клиент+сервер"),
+            Side::Client => crate::i18n::tr("Только клиент"),
+            Side::Server => crate::i18n::tr("Только сервер"),
+            Side::Unknown => crate::i18n::tr("Не определён"),
         }
     }
 }

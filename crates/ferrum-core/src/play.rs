@@ -3,6 +3,8 @@
 use crate::config::Config;
 use crate::crash::{self, Action, ApplyReport, CrashContext, GameSide, RepairPlan, RepairSettings};
 use crate::http;
+use crate::i18n::tr;
+use crate::tf;
 use crate::instance::{self, Instance};
 use crate::java;
 use crate::loaders::{self, Loader};
@@ -127,7 +129,7 @@ impl Core {
         loader_version: Option<String>,
         p: &SharedProgress,
     ) -> Result<Instance> {
-        p.reset("Создание сборки");
+        p.reset(&tr("Создание сборки"));
         let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
         let (lv, version_id) = if loader == Loader::Vanilla {
             (None, mc.to_string())
@@ -138,7 +140,7 @@ impl Core {
                     .await?
                     .into_iter()
                     .next()
-                    .ok_or_else(|| anyhow!("для {} нет версий под Minecraft {mc}", loader.label()))?,
+                    .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под Minecraft {}", loader.label(), mc)))?,
             };
             let java = self.installer_java(loader, mc, manifest.as_ref(), p).await?;
             let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, loader, mc, &lv, p).await?;
@@ -147,7 +149,7 @@ impl Core {
         let inst = instance::create(&self.paths, name, mc, loader, lv, &version_id)?;
         self.install_instance(&inst, p)
             .await
-            .map_err(|e| anyhow!("сборка «{}» создана, но файлы игры скачаны не полностью: {e:#}", inst.name))?;
+            .map_err(|e| anyhow!("{}", tf!("сборка «{}» создана, но файлы игры скачаны не полностью: {}", inst.name, format!("{e:#}"))))?;
         Ok(inst)
     }
 
@@ -155,7 +157,7 @@ impl Core {
     pub async fn install_instance(&self, inst: &Instance, p: &SharedProgress) -> Result<ResolvedVersion> {
         let manifest = self.manifest_for(&inst.version_id).await;
         if inst.loader != Loader::Vanilla && !install::version_json_path(&self.paths, &inst.version_id).exists() {
-            let lv = inst.loader_version.clone().ok_or_else(|| anyhow!("у сборки не указана версия загрузчика"))?;
+            let lv = inst.loader_version.clone().ok_or_else(|| anyhow!("{}", tr("у сборки не указана версия загрузчика")))?;
             let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
             let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
             loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p).await?;
@@ -182,7 +184,7 @@ impl Core {
                 }
                 Err(e) => (
                     Account::offline(&acc.username),
-                    Some(format!("Сессия Ely.by не обновилась ({e}) — запуск с офлайн-ником. Войдите заново в «Настройках».")),
+                    Some(tf!("Сессия Ely.by не обновилась ({}) — запуск с офлайн-ником. Войдите заново в «Настройках».", e)),
                 ),
             },
         }
@@ -197,10 +199,10 @@ impl Core {
         let mut jvm = inst.jvm_args.clone().unwrap_or_else(|| self.config.default_jvm_args.clone());
         if let Some(root) = &account.authlib_root {
             // скины и вход на серверах Ely.by; без injector игра всё равно запустится
-            p.set_label("Подготовка входа Ely.by");
+            p.set_label(&tr("Подготовка входа Ely.by"));
             match crate::auth::ensure_injector(&self.paths, &self.http).await {
                 Ok(jar) => jvm = format!("{} {jvm}", crate::auth::agent_arg(&jar, root)),
-                Err(e) => p.set_label(&format!("Не удалось скачать authlib-injector ({e:#}) — скины Ely.by не будут работать")),
+                Err(e) => p.set_label(&tf!("Не удалось скачать authlib-injector ({}) — скины Ely.by не будут работать", format!("{e:#}"))),
             }
         }
         let cmd = launch::build_command(&LaunchOptions {
@@ -224,21 +226,21 @@ impl Core {
     /// связывает со сборкой и сразу раскладывает подходящие серверу моды.
     pub async fn create_server_from_instance(&self, inst: &Instance, p: &SharedProgress) -> Result<crate::custom_pack::ServerImport> {
         let sc = server::server_core_for_loader(inst.loader)?;
-        p.reset("Создание сервера из сборки");
-        let name = format!("{} (сервер)", inst.name);
+        p.reset(&tr("Создание сервера из сборки"));
+        let name = tf!("{} (сервер)", inst.name);
         let mut entry = server::create(&self.paths, &name, &inst.mc_version, sc, inst.loader_version.clone())?;
         entry.source_instance = Some(inst.id.clone());
         entry.memory_mb = inst.memory_mb.unwrap_or(self.config.default_memory_mb).clamp(1024, max_memory_mb().max(2048));
         server::save(&self.paths, &entry)?;
         self.install_server(&entry, p)
             .await
-            .map_err(|e| anyhow!("сервер «{}» создан, но ядро не установилось: {e:#}", entry.name))?;
+            .map_err(|e| anyhow!("{}", tf!("сервер «{}» создан, но ядро не установилось: {}", entry.name, format!("{e:#}"))))?;
 
-        let mut notes = vec![format!("Ядро {} · Minecraft {}", sc.info().name, inst.mc_version)];
+        let mut notes = vec![tf!("Ядро {} · Minecraft {}", sc.info().name, inst.mc_version)];
         let mut warnings = Vec::new();
         let mut copied = 0;
         if sc.info().supports_mods {
-            p.set_label("Выбираю моды для сервера…");
+            p.set_label(&tr("Выбираю моды для сервера…"));
             let report = server::sync_mods_from_instance(&self.paths, &entry, inst)?;
             copied = report.copied.len();
             notes.extend(server::describe_sync(&report));
@@ -248,21 +250,21 @@ impl Core {
             for d in ["config", "defaultconfigs", "kubejs", "scripts"] {
                 if gd.join(d).is_dir() {
                     match copy_dir_missing(&gd.join(d), &dd.join(d)) {
-                        Ok(n) if n > 0 => notes.push(format!("Скопированы настройки модов ({d}): {n} файлов")),
+                        Ok(n) if n > 0 => notes.push(tf!("Скопированы настройки модов ({}): {} файлов", d, n)),
                         Ok(_) => {}
                         Err(e) => warnings.push(format!("{d}: {e}")),
                     }
                 }
             }
         } else {
-            warnings.push("У этой сборки нет загрузчика модов — создан чистый сервер".into());
+            warnings.push(tr("У этой сборки нет загрузчика модов — создан чистый сервер"));
         }
-        notes.push("EULA нужно принять самому в карточке сервера".into());
+        notes.push(tr("EULA нужно принять самому в карточке сервера"));
         Ok(crate::custom_pack::ServerImport { entry, copied, notes, warnings })
     }
 
     pub async fn install_server(&self, entry: &ServerEntry, p: &SharedProgress) -> Result<()> {
-        p.reset("Установка сервера");
+        p.reset(&tr("Установка сервера"));
         let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
         let req = server::install::required_java(&self.paths, &self.http, manifest.as_ref(), &entry.mc_version).await?;
         let java = self.java_for(entry.java_path.as_deref(), req, p).await?;
@@ -273,7 +275,7 @@ impl Core {
     pub async fn start_server(&self, entry: &ServerEntry, p: &SharedProgress) -> Result<(ServerHandle, Option<crate::mods::sync::SyncReport>)> {
         let dir = server::data_dir(&self.paths, &entry.id);
         if !server::eula_accepted(&dir) {
-            bail!("сначала примите лицензионное соглашение Minecraft (EULA)");
+            bail!("{}", tr("сначала примите лицензионное соглашение Minecraft (EULA)"));
         }
         let args = server::install::detect_launch(&dir)?;
         let mut report = None;
@@ -343,13 +345,13 @@ impl Core {
                 match store.install_by_mod_id(mod_id, &ctx, p).await {
                     Ok(r) => {
                         for n in &r.installed {
-                            report.done.push(format!("Установлен {n}"));
+                            report.done.push(tf!("Установлен {}", n));
                         }
                         for m in &r.manual {
-                            report.advice.push(format!("Скачайте вручную: {m}"));
+                            report.advice.push(tf!("Скачайте вручную: {}", m));
                         }
                         if r.installed.is_empty() && r.manual.is_empty() {
-                            report.errors.push(format!("{mod_id}: ничего не установлено"));
+                            report.errors.push(tf!("{}: ничего не установлено", mod_id));
                         }
                     }
                     Err(e) => report.errors.push(format!("{mod_id}: {e:#}")),

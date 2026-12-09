@@ -3,6 +3,8 @@ pub mod cores;
 pub mod install;
 pub mod runner;
 
+use crate::i18n::tr;
+use crate::tf;
 pub use cores::ServerCore;
 
 use crate::instance::{self, Instance};
@@ -79,7 +81,7 @@ pub fn save(paths: &Paths, e: &ServerEntry) -> Result<()> {
 pub fn create(paths: &Paths, name: &str, mc_version: &str, core: ServerCore, core_version: Option<String>) -> Result<ServerEntry> {
     let name = name.trim();
     if name.is_empty() {
-        bail!("укажите название сервера");
+        bail!("{}", tr("укажите название сервера"));
     }
     let base = slugify(name, "server");
     let mut id = base.clone();
@@ -196,19 +198,19 @@ pub fn server_core_for_loader(l: crate::loaders::Loader) -> Result<ServerCore> {
 
 /// Человекочитаемые строки по итогам синхронизации модов.
 pub fn describe_sync(r: &SyncReport) -> Vec<String> {
-    let mut v = vec![format!("На сервер скопировано модов: {}", r.copied.len())];
+    let mut v = vec![tf!("На сервер скопировано модов: {}", r.copied.len())];
     if !r.client_only.is_empty() {
         let list: Vec<String> = r.client_only.iter().take(12).map(|(f, why)| format!("{f} ({why})")).collect();
         let more = r.client_only.len().saturating_sub(12);
-        v.push(format!(
+        v.push(tf!(
             "Только клиентские, на сервер не пойдут ({}): {}{}",
             r.client_only.len(),
             list.join("; "),
-            if more > 0 { format!(" … и ещё {more}") } else { String::new() }
+            if more > 0 { tf!(" … и ещё {}", more) } else { String::new() }
         ));
     }
     if !r.unknown.is_empty() {
-        v.push(format!(
+        v.push(tf!(
             "Сторона не определена у {} модов — они поставлены на сервер; если сервер упадёт, «Починить» уберёт лишние",
             r.unknown.len()
         ));
@@ -220,7 +222,7 @@ pub fn describe_sync(r: &SyncReport) -> Vec<String> {
 /// Ручные настройки сборки и сервера объединяются (серверные сильнее).
 pub fn sync_mods_from_instance(paths: &Paths, entry: &ServerEntry, inst: &Instance) -> Result<SyncReport> {
     if !entry.core.info().supports_mods {
-        bail!("ядро {} не поддерживает моды", entry.core.info().name);
+        bail!("{}", tf!("ядро {} не поддерживает моды", entry.core.info().name));
     }
     let mods = scan::scan_dir(&instance::mods_dir(paths, &inst.id));
     let manifest = ModsManifest::load(&instance::mods_manifest_path(paths, &inst.id));

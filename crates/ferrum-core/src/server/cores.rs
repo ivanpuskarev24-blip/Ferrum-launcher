@@ -18,7 +18,7 @@ pub enum ServerCore {
 
 pub struct CoreInfo {
     pub name: &'static str,
-    pub description: &'static str,
+    pub description: String,
     pub supports_mods: bool,
     pub supports_plugins: bool,
 }
@@ -38,43 +38,43 @@ impl ServerCore {
         match self {
             ServerCore::Vanilla => CoreInfo {
                 name: "Vanilla",
-                description: "Официальный сервер Mojang без модов и плагинов. Самый «чистый» геймплей, подходит, если играете с друзьями без дополнений.",
+                description: crate::i18n::tr("Официальный сервер Mojang без модов и плагинов. Самый «чистый» геймплей, подходит, если играете с друзьями без дополнений."),
                 supports_mods: false,
                 supports_plugins: false,
             },
             ServerCore::Paper => CoreInfo {
                 name: "Paper",
-                description: "Быстрый форк Spigot: плагины Bukkit/Spigot, много оптимизаций и исправлений. Лучший выбор для сервера с плагинами; игрокам моды на клиенте не нужны.",
+                description: crate::i18n::tr("Быстрый форк Spigot: плагины Bukkit/Spigot, много оптимизаций и исправлений. Лучший выбор для сервера с плагинами; игрокам моды на клиенте не нужны."),
                 supports_mods: false,
                 supports_plugins: true,
             },
             ServerCore::Purpur => CoreInfo {
                 name: "Purpur",
-                description: "Форк Paper с большим числом настроек геймплея. Те же плагины, что у Paper, плюс тонкая настройка механик.",
+                description: crate::i18n::tr("Форк Paper с большим числом настроек геймплея. Те же плагины, что у Paper, плюс тонкая настройка механик."),
                 supports_mods: false,
                 supports_plugins: true,
             },
             ServerCore::Fabric => CoreInfo {
                 name: "Fabric",
-                description: "Лёгкий загрузчик модов, быстро обновляется до новых версий игры. Нужен для модов Fabric (обычно вместе с Fabric API); клиенты должны иметь те же моды.",
+                description: crate::i18n::tr("Лёгкий загрузчик модов, быстро обновляется до новых версий игры. Нужен для модов Fabric (обычно вместе с Fabric API); клиенты должны иметь те же моды."),
                 supports_mods: true,
                 supports_plugins: false,
             },
             ServerCore::Quilt => CoreInfo {
                 name: "Quilt",
-                description: "Форк Fabric с дополнительными возможностями. Запускает моды Quilt и большинство модов Fabric (с Quilted Fabric API). Клиентам нужен Quilt или Fabric и те же моды.",
+                description: crate::i18n::tr("Форк Fabric с дополнительными возможностями. Запускает моды Quilt и большинство модов Fabric (с Quilted Fabric API). Клиентам нужен Quilt или Fabric и те же моды."),
                 supports_mods: true,
                 supports_plugins: false,
             },
             ServerCore::Forge => CoreInfo {
                 name: "Forge",
-                description: "Классический загрузчик модов с самой большой библиотекой, особенно для старых версий (1.7.10–1.12.2). Клиентам нужен Forge и те же моды.",
+                description: crate::i18n::tr("Классический загрузчик модов с самой большой библиотекой, особенно для старых версий (1.7.10–1.12.2). Клиентам нужен Forge и те же моды."),
                 supports_mods: true,
                 supports_plugins: false,
             },
             ServerCore::NeoForge => CoreInfo {
                 name: "NeoForge",
-                description: "Современное продолжение Forge для новых версий (1.20.2+). Моды NeoForge; клиентам нужен NeoForge и те же моды.",
+                description: crate::i18n::tr("Современное продолжение Forge для новых версий (1.20.2+). Моды NeoForge; клиентам нужен NeoForge и те же моды."),
                 supports_mods: true,
                 supports_plugins: false,
             },

@@ -43,7 +43,7 @@ pub async fn install(paths: &Paths, c: &reqwest::Client, loader: Loader, mc: &st
     let v: serde_json::Value = serde_json::from_str(&text)?;
     let id = v["id"]
         .as_str()
-        .ok_or_else(|| anyhow!("в профиле {} нет поля id", loader.label()))?
+        .ok_or_else(|| anyhow!("{}", crate::tf!("в профиле {} нет поля id", loader.label())))?
         .to_string();
     let dest = version_json_path(paths, &id);
     if let Some(dir) = dest.parent() {

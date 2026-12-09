@@ -1,4 +1,4 @@
-use crate::tf;
+use ferrum_core::tf;
 use ferrum_core::store::ProjectKind;
 use crate::i18n::tr;
 use crate::app::*;
@@ -277,7 +277,7 @@ impl App {
                 dirty = true;
             }
             let rec = ferrum_core::play::recommend_memory_mb(self.mods.iter().filter(|m| m.enabled).count(), inst.loader, self.max_mem);
-            if ui.button(tf!("Подобрать автоматически ({} МБ)", rec)).on_hover_text("По числу включённых модов и объёму памяти компьютера").clicked() {
+            if ui.button(tf!("Подобрать автоматически ({} МБ)", rec)).on_hover_text(tr("По числу включённых модов и объёму памяти компьютера")).clicked() {
                 inst.memory_mb = Some(rec);
                 dirty = true;
             }

@@ -145,10 +145,10 @@ pub async fn download_adoptium(
     progress: &SharedProgress,
 ) -> Result<PathBuf> {
     if !cfg!(windows) {
-        bail!("Автоскачивание Java работает только в Windows: установите Java {major} вручную или укажите путь в настройках");
+        bail!("{}", crate::tf!("Автоскачивание Java работает только в Windows: установите Java {} вручную или укажите путь в настройках", major));
     }
     let m = if major == 16 { 17 } else { major };
-    progress.set_label(&format!("Скачивание Java {m}"));
+    progress.set_label(&crate::tf!("Скачивание Java {}", m));
     let url = format!("https://api.adoptium.net/v3/binary/latest/{m}/ga/windows/x64/jre/hotspot/normal/eclipse");
     let archive = paths.cache_dir().join(format!("java-{m}.zip"));
     let dest = paths.runtimes_dir().join(format!("java-{m}"));
@@ -157,7 +157,7 @@ pub async fn download_adoptium(
     tokio::task::spawn_blocking(move || crate::util::extract_zip(&a, &d)).await??;
     let mut found = Vec::new();
     find_in_root(&dest, 3, &mut found);
-    found.into_iter().next().ok_or_else(|| anyhow!("после распаковки java.exe не найден"))
+    found.into_iter().next().ok_or_else(|| anyhow!("{}", crate::i18n::tr("после распаковки java.exe не найден")))
 }
 
 #[cfg(test)]

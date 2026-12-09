@@ -33,7 +33,7 @@ pub enum LoginError {
 impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoginError::TwoFactor => write!(f, "включена двухфакторная защита — введите код из приложения"),
+            LoginError::TwoFactor => write!(f, "{}", crate::i18n::tr("включена двухфакторная защита — введите код из приложения")),
             LoginError::Message(m) => write!(f, "{m}"),
         }
     }
@@ -58,7 +58,7 @@ pub fn load(p: &Paths) -> Option<ElyAccount> {
 
 pub fn save(p: &Paths, a: &ElyAccount) -> Result<()> {
     std::fs::create_dir_all(&p.root)?;
-    std::fs::write(account_path(p), serde_json::to_vec_pretty(a)?)?;
+    crate::util::write_atomic(&account_path(p), &serde_json::to_vec_pretty(a)?)?;
     Ok(())
 }
 
@@ -90,13 +90,13 @@ pub fn password_field(password: &str, totp: Option<&str>) -> String {
 
 /// Разбирает ответ `authenticate` / `refresh`.
 pub fn parse_session(body: &str) -> Result<ElyAccount> {
-    let v: Value = serde_json::from_str(body).context("ответ сервера не JSON")?;
-    let token = v["accessToken"].as_str().ok_or_else(|| anyhow!("в ответе нет accessToken"))?;
+    let v: Value = serde_json::from_str(body).context(crate::i18n::tr("ответ сервера не JSON"))?;
+    let token = v["accessToken"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("в ответе нет accessToken")))?;
     let client = v["clientToken"].as_str().unwrap_or("");
     let prof = &v["selectedProfile"];
     let (id, name) = (prof["id"].as_str().unwrap_or(""), prof["name"].as_str().unwrap_or(""));
     if id.is_empty() || name.is_empty() {
-        bail!("у аккаунта Ely.by нет игрового профиля");
+        bail!("{}", crate::i18n::tr("у аккаунта Ely.by нет игрового профиля"));
     }
     Ok(ElyAccount { username: name.into(), uuid: id.into(), access_token: token.into(), client_token: client.into() })
 }
@@ -110,16 +110,16 @@ pub fn classify_error(status: u16, body: &str) -> LoginError {
         return LoginError::TwoFactor;
     }
     if low.contains("invalid credentials") || low.contains("invalid nickname or password") {
-        return LoginError::Message("Неверный логин или пароль (если включена двухфакторная защита, введите и код)".into());
+        return LoginError::Message(crate::i18n::tr("Неверный логин или пароль (если включена двухфакторная защита, введите и код)"));
     }
     if low.contains("token") && (low.contains("invalid") || low.contains("expired")) {
-        return LoginError::Message("Сессия Ely.by истекла — войдите заново".into());
+        return LoginError::Message(crate::i18n::tr("Сессия Ely.by истекла — войдите заново"));
     }
     if status == 429 || low.contains("too many") {
-        return LoginError::Message("Слишком много попыток входа — подождите несколько минут".into());
+        return LoginError::Message(crate::i18n::tr("Слишком много попыток входа — подождите несколько минут"));
     }
     if msg.is_empty() {
-        LoginError::Message(format!("Ely.by ответил кодом {status}"))
+        LoginError::Message(crate::tf!("Ely.by ответил кодом {}", status))
     } else {
         LoginError::Message(format!("Ely.by: {msg}"))
     }
@@ -132,7 +132,7 @@ async fn post(c: &reqwest::Client, base: &str, path: &str, body: Value) -> Resul
         .json(&body)
         .send()
         .await
-        .map_err(|e| LoginError::Message(format!("нет связи с Ely.by: {e}")))?;
+        .map_err(|e| LoginError::Message(crate::tf!("нет связи с Ely.by: {}", e)))?;
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, text))
@@ -145,7 +145,7 @@ pub async fn login(c: &reqwest::Client, login: &str, password: &str, totp: Optio
 /// То же, что `login`, но с указанным адресом сервера (для тестов).
 pub async fn login_at(c: &reqwest::Client, base: &str, login: &str, password: &str, totp: Option<&str>) -> Result<ElyAccount, LoginError> {
     if login.trim().is_empty() || password.is_empty() {
-        return Err(LoginError::Message("Введите логин (или e-mail) и пароль".into()));
+        return Err(LoginError::Message(crate::i18n::tr("Введите логин (или e-mail) и пароль")));
     }
     let body = json!({
         "username": login.trim(),
@@ -212,7 +212,7 @@ pub fn agent_arg(jar: &Path, root: &str) -> String {
 /// (ссылка, sha256) из `latest.json` сервиса authlib-injector.
 pub fn parse_injector_latest(body: &str) -> Result<(String, Option<String>)> {
     let v: Value = serde_json::from_str(body)?;
-    let url = v["download_url"].as_str().ok_or_else(|| anyhow!("в latest.json нет download_url"))?;
+    let url = v["download_url"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("в latest.json нет download_url")))?;
     Ok((url.into(), v["checksums"]["sha256"].as_str().map(|s| s.to_string())))
 }
 
@@ -222,9 +222,9 @@ fn parse_github_release(body: &str) -> Result<(String, Option<String>)> {
     let asset = v["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.ends_with(".jar")).unwrap_or(false)))
-        .ok_or_else(|| anyhow!("в релизе нет .jar"))?;
+        .ok_or_else(|| anyhow!("{}", crate::i18n::tr("в релизе нет .jar")))?;
     let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|s| s.to_string());
-    Ok((asset["browser_download_url"].as_str().ok_or_else(|| anyhow!("нет ссылки на скачивание"))?.into(), digest))
+    Ok((asset["browser_download_url"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("нет ссылки на скачивание")))?.into(), digest))
 }
 
 async fn get_text(c: &reqwest::Client, url: &str) -> Result<String> {
@@ -245,11 +245,11 @@ pub async fn ensure_injector(p: &Paths, c: &reqwest::Client) -> Result<PathBuf> 
     if let Some(want) = sha {
         let got = hex::encode(Sha256::digest(&bytes));
         if !got.eq_ignore_ascii_case(&want) {
-            bail!("authlib-injector: контрольная сумма не совпала");
+            bail!("{}", crate::i18n::tr("authlib-injector: контрольная сумма не совпала"));
         }
     }
     if bytes.len() < 10_000 {
-        bail!("authlib-injector: скачан слишком маленький файл");
+        bail!("{}", crate::i18n::tr("authlib-injector: скачан слишком маленький файл"));
     }
     if let Some(d) = jar.parent() {
         std::fs::create_dir_all(d)?;

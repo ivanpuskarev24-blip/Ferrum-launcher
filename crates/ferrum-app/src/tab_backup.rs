@@ -1,7 +1,7 @@
 //! Резервные копии миров: сборки (`i:<id>`) и серверы (`s:<id>`).
 use crate::app::*;
 use crate::i18n::tr;
-use crate::tf;
+use ferrum_core::tf;
 use eframe::egui;
 use ferrum_core::backup::{self, BackupInfo, Sources};
 use std::path::PathBuf;

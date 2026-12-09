@@ -5,6 +5,7 @@ use anyhow::Result;
 use std::collections::BTreeSet;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
+use crate::tf;
 
 /// Сведения о моде, прочитанные из jar.
 #[derive(Clone, Debug)]
@@ -187,9 +188,9 @@ fn parse_mods_toml(t: &str, info: &mut ModInfo, loader: Loader) {
     }
     let file = if loader == Loader::NeoForge { "neoforge.mods.toml" } else { "mods.toml" };
     if !sides.is_empty() && sides.iter().all(|x| x == "CLIENT") {
-        set_side(info, Side::Client, &format!("{file}: зависимости с side=CLIENT"));
+        set_side(info, Side::Client, &tf!("{}: зависимости с side=CLIENT", file));
     } else if !sides.is_empty() && sides.iter().all(|x| x == "SERVER") {
-        set_side(info, Side::Server, &format!("{file}: зависимости с side=SERVER"));
+        set_side(info, Side::Server, &tf!("{}: зависимости с side=SERVER", file));
     } else {
         set_side(info, Side::Both, &format!("{file}: side=BOTH"));
     }

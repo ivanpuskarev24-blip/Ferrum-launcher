@@ -1,5 +1,6 @@
 //! LAN-маячок Minecraft: игра с «Открыть для сети» шлёт UDP-пакеты на 224.0.2.60:4445,
 //! по ним другие клиенты видят мир в списке «Локальная сеть».
+use crate::i18n::tr;
 use anyhow::{Context, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
@@ -47,7 +48,7 @@ pub fn is_server_ready(line: &str) -> bool {
 /// Рассылает маячок каждые 1.5 с, пока `stop` не станет true. Так мир друга (через туннель на localhost)
 /// появляется в списке «Локальная сеть» без ввода адреса.
 pub async fn announce(motd: String, port: u16, mut stop: watch::Receiver<bool>) -> Result<()> {
-    let sock = UdpSocket::bind("0.0.0.0:0").await.context("UDP-сокет для LAN-маячка")?;
+    let sock = UdpSocket::bind("0.0.0.0:0").await.with_context(|| tr("UDP-сокет для LAN-маячка"))?;
     let _ = sock.set_multicast_ttl_v4(4);
     let beacon = make_beacon(&motd, port);
     loop {
@@ -76,7 +77,7 @@ fn listener_socket() -> Result<UdpSocket> {
 /// Слушает маячки миров, открытых в игре на этом компьютере/в сети. Нужен хосту, чтобы одним кликом
 /// пробросить через туннель мир, открытый «Для сети» (порт у него каждый раз случайный).
 pub async fn listen(tx: mpsc::UnboundedSender<LanWorld>, mut stop: watch::Receiver<bool>) -> Result<()> {
-    let sock = listener_socket().context("не удалось слушать LAN-маячки (порт 4445)")?;
+    let sock = listener_socket().with_context(|| tr("не удалось слушать LAN-маячки (порт 4445)"))?;
     let mut buf = [0u8; 1024];
     loop {
         tokio::select! {

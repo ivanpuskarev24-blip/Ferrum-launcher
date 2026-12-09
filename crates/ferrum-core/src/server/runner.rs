@@ -1,3 +1,4 @@
+use crate::tf;
 use crate::process::{hide_window, pump_lines};
 use crate::util::split_args;
 use anyhow::{Context, Result};
@@ -47,7 +48,7 @@ pub fn start(dir: &Path, java: &Path, memory_mb: u32, jvm_args: &str, launch_arg
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hide_window(&mut cmd);
-    let mut child = cmd.spawn().with_context(|| format!("не удалось запустить {}", java.display()))?;
+    let mut child = cmd.spawn().with_context(|| tf!("не удалось запустить {}", java.display()))?;
 
     let (ev_tx, ev_rx) = mpsc::unbounded_channel::<ServerEvent>();
     let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();

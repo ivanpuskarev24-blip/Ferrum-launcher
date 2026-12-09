@@ -1,5 +1,7 @@
 //! Резервные копии миров (zip): для сборок — папка `saves`, для серверов — мир, Нижний мир и Энд.
 //! Копии лежат в `<данные лаунчера>/backups/<inst-ID | srv-ID>/`.
+use crate::i18n::tr;
+use crate::tf;
 use crate::instance;
 use crate::paths::Paths;
 use crate::server;
@@ -117,7 +119,7 @@ fn clean_label(label: &str) -> String {
 pub fn create_backup(dest_dir: &Path, label: &str, sources: &Sources) -> Result<BackupInfo> {
     let present: Vec<&(String, PathBuf)> = sources.iter().filter(|(_, p)| p.is_dir()).collect();
     if present.is_empty() {
-        bail!("нет миров для копирования");
+        bail!("{}", tr("нет миров для копирования"));
     }
     fs::create_dir_all(dest_dir)?;
     let base = format!("{}-{}", clean_label(label), utc_stamp(now_secs()));
@@ -153,7 +155,7 @@ pub fn create_backup(dest_dir: &Path, label: &str, sources: &Sources) -> Result<
         return Err(e);
     }
     fs::rename(&part, &path)?;
-    info_for(&path).ok_or_else(|| anyhow!("копия не создалась"))
+    info_for(&path).ok_or_else(|| anyhow!("{}", tr("копия не создалась")))
 }
 
 fn info_for(p: &Path) -> Option<BackupInfo> {
@@ -176,7 +178,7 @@ pub fn list_backups(dir: &Path) -> Vec<BackupInfo> {
 }
 
 pub fn delete_backup(b: &BackupInfo) -> Result<()> {
-    fs::remove_file(&b.path).with_context(|| format!("не удалось удалить {}", b.file_name))
+    fs::remove_file(&b.path).with_context(|| tf!("не удалось удалить {}", b.file_name))
 }
 
 /// Оставляет `keep` самых новых копий, остальные удаляет. Возвращает, сколько удалено.
@@ -202,13 +204,13 @@ pub fn restore_backup(zip_path: &Path, target_root: &Path, safety_dir: &Path, so
     let mut tops = std::collections::BTreeSet::new();
     for i in 0..zip.len() {
         let f = zip.by_index(i)?;
-        let Some(p) = f.enclosed_name() else { bail!("в архиве небезопасный путь: {}", String::from_utf8_lossy(f.name_raw())) };
+        let Some(p) = f.enclosed_name() else { bail!("{}", tf!("в архиве небезопасный путь: {}", String::from_utf8_lossy(f.name_raw()))) };
         if let Some(first) = p.components().next() {
             tops.insert(first.as_os_str().to_string_lossy().to_string());
         }
     }
     if tops.is_empty() {
-        bail!("архив пуст");
+        bail!("{}", tr("архив пуст"));
     }
     if sources.iter().any(|(_, p)| p.is_dir()) {
         create_backup(safety_dir, "before-restore", sources)?;
@@ -216,7 +218,7 @@ pub fn restore_backup(zip_path: &Path, target_root: &Path, safety_dir: &Path, so
     for t in &tops {
         let d = target_root.join(t);
         if d.is_dir() {
-            fs::remove_dir_all(&d).with_context(|| format!("не удалось заменить {t} (закрыта ли игра/сервер?)"))?;
+            fs::remove_dir_all(&d).with_context(|| tf!("не удалось заменить {} (закрыта ли игра/сервер?)", t))?;
         }
     }
     fs::create_dir_all(target_root)?;

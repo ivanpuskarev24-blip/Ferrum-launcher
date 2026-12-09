@@ -1,4 +1,4 @@
-use crate::tf;
+use ferrum_core::tf;
 use crate::i18n::tr;
 use crate::app::*;
 use crate::theme;
@@ -92,7 +92,7 @@ impl App {
         self.rt.spawn(async move {
             let res = async {
                 let entry = server::create(&core.paths, &name, &mc, sc, cv)?;
-                core.install_server(&entry, &p).await.map_err(|e| anyhow::anyhow!("сервер «{}» создан, но установка не завершилась: {e:#}", entry.name))?;
+                core.install_server(&entry, &p).await.map_err(|e| anyhow::anyhow!("{}", tf!("сервер «{}» создан, но установка не завершилась: {}", entry.name, format!("{e:#}"))))?;
                 Ok::<String, anyhow::Error>(tf!("Сервер «{}» установлен. Примите EULA и нажмите «Запустить»", entry.name))
             }
             .await

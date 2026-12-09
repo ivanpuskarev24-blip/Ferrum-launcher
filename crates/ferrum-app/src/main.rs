@@ -1,6 +1,7 @@
 // В релизе под Windows скрываем консольное окно.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+
 mod app;
 mod doctor;
 mod i18n;
@@ -21,6 +22,7 @@ mod theme;
 use std::sync::Arc;
 
 fn main() -> eframe::Result {
+    i18n::init();
     let rt = Arc::new(tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("не удалось создать runtime"));
     let _guard = rt.enter();
     let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1180.0, 760.0]).with_min_inner_size([900.0, 560.0]).with_title("Ferrum Launcher");

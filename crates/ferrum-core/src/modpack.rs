@@ -11,6 +11,8 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use crate::tf;
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PackFormat {
@@ -85,8 +87,8 @@ struct MrEnv {
 }
 
 pub fn parse_mrpack(json: &str) -> Result<PackSpec> {
-    let idx: MrIndex = serde_json::from_str(json).context("modrinth.index.json повреждён")?;
-    let mc = idx.dependencies.get("minecraft").cloned().ok_or_else(|| anyhow!("в сборке не указана версия Minecraft"))?;
+    let idx: MrIndex = serde_json::from_str(json).with_context(|| tr("modrinth.index.json повреждён"))?;
+    let mc = idx.dependencies.get("minecraft").cloned().ok_or_else(|| anyhow!("{}", tr("в сборке не указана версия Minecraft")))?;
     let (loader, lv) = [
         ("fabric-loader", Loader::Fabric),
         ("quilt-loader", Loader::Quilt),
@@ -111,7 +113,7 @@ pub fn parse_mrpack(json: &str) -> Result<PackSpec> {
         .collect();
     Ok(PackSpec {
         format: PackFormat::Modrinth,
-        name: if idx.name.trim().is_empty() { "Сборка Modrinth".into() } else { idx.name },
+        name: if idx.name.trim().is_empty() { tr("Сборка Modrinth") } else { idx.name },
         mc_version: mc,
         loader,
         loader_version: lv,
@@ -163,7 +165,7 @@ pub fn parse_cf_loader(id: &str) -> Option<(Loader, String)> {
 }
 
 pub fn parse_cf_manifest(json: &str) -> Result<PackSpec> {
-    let m: CfManifest = serde_json::from_str(json).context("manifest.json повреждён")?;
+    let m: CfManifest = serde_json::from_str(json).with_context(|| tr("manifest.json повреждён"))?;
     let picked = m
         .minecraft
         .mod_loaders
@@ -187,7 +189,7 @@ pub fn parse_cf_manifest(json: &str) -> Result<PackSpec> {
         .collect();
     Ok(PackSpec {
         format: PackFormat::CurseForge,
-        name: if m.name.trim().is_empty() { "Сборка CurseForge".into() } else { m.name },
+        name: if m.name.trim().is_empty() { tr("Сборка CurseForge") } else { m.name },
         mc_version: m.minecraft.version,
         loader,
         loader_version: lv,
@@ -227,8 +229,8 @@ pub fn host_allowed(url: &str) -> bool {
 }
 
 fn read_zip_text(archive: &Path, name: &str) -> Result<Option<String>> {
-    let f = std::fs::File::open(archive).with_context(|| format!("не удалось открыть {}", archive.display()))?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).context("файл не является zip-архивом")?;
+    let f = std::fs::File::open(archive).with_context(|| tf!("не удалось открыть {}", archive.display()))?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).with_context(|| tr("файл не является zip-архивом"))?;
     let Ok(mut e) = zip.by_name(name) else { return Ok(None) };
     let mut buf = Vec::new();
     e.read_to_end(&mut buf)?;
@@ -243,7 +245,7 @@ pub fn inspect(archive: &Path) -> Result<PackSpec> {
     if let Some(t) = read_zip_text(archive, "manifest.json")? {
         return parse_cf_manifest(&t);
     }
-    bail!("это не сборка: нет ни modrinth.index.json (.mrpack), ни manifest.json (CurseForge)")
+    bail!("{}", tr("это не сборка: нет ни modrinth.index.json (.mrpack), ни manifest.json (CurseForge)"))
 }
 
 /// Копирует содержимое папок overrides в папку игры (позднейший префикс перезаписывает ранний).
@@ -298,23 +300,43 @@ fn record(source: &str, project: String, file_id: String, title: &str, f: &PackF
 async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<String>) -> Result<Vec<PackFile>> {
     let key = core.config.curseforge_api_key.trim().to_string();
     if key.is_empty() {
-        bail!("для сборок CurseForge нужен API-ключ (получите на console.curseforge.com и вставьте в «Настройках»)");
+        bail!("{}", tr("для сборок CurseForge нужен API-ключ (получите на console.curseforge.com и вставьте в «Настройках»)"));
     }
     let ids: Vec<u64> = refs.iter().filter_map(|f| f.cf.map(|c| c.1)).collect();
     let infos = curseforge::files_by_ids(&core.http, &key, &ids).await?;
+    // У части файлов `downloadUrl` пуст — адрес берём отдельным запросом. Делаем это параллельно (по 8),
+    // а не по одному: на сборке в сотни модов последовательные запросы занимали минуты.
+    let mut urls: std::collections::HashMap<u64, Option<String>> = std::collections::HashMap::new();
+    {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let mut set = tokio::task::JoinSet::new();
+        for r in refs {
+            let Some((pid, fid)) = r.cf else { continue };
+            if infos.iter().any(|i| i.file_id == fid.to_string() && i.url.is_none()) {
+                let (c, k, sem) = (core.http.clone(), key.clone(), sem.clone());
+                set.spawn(async move {
+                    let _p = sem.acquire_owned().await;
+                    (fid, curseforge::download_url(&c, &k, &pid.to_string(), &fid.to_string()).await.ok().flatten())
+                });
+            }
+        }
+        while let Some(Ok((fid, u))) = set.join_next().await {
+            urls.insert(fid, u);
+        }
+    }
     let mut out = Vec::new();
     for r in refs {
         let Some((pid, fid)) = r.cf else { continue };
         let Some(info) = infos.iter().find(|i| i.file_id == fid.to_string()) else {
-            manual.push(format!("файл {fid} (проект {pid}) не найден в CurseForge — https://www.curseforge.com/projects/{pid}"));
+            manual.push(tf!("файл {} (проект {}) не найден в CurseForge — https://www.curseforge.com/projects/{}", fid, pid, pid));
             continue;
         };
         let url = match &info.url {
             Some(u) => Some(u.clone()),
-            None => curseforge::download_url(&core.http, &key, &pid.to_string(), &fid.to_string()).await.ok().flatten(),
+            None => urls.get(&fid).cloned().flatten(),
         };
         let Some(url) = url else {
-            manual.push(format!("{} — автор запретил установку из лаунчеров, скачайте вручную: https://www.curseforge.com/projects/{pid}", info.file_name));
+            manual.push(tf!("{} — автор запретил установку из лаунчеров, скачайте вручную: https://www.curseforge.com/projects/{}", info.file_name, pid));
             continue;
         };
         let folder = if info.file_name.to_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
@@ -333,7 +355,7 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
 
 /// Создаёт сборку из архива: ставит игру и загрузчик, скачивает файлы, копирует overrides.
 pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedProgress) -> Result<ImportReport> {
-    p.reset("Чтение сборки");
+    p.reset(&tr("Чтение сборки"));
     let spec = inspect(archive)?;
     let display = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| spec.name.clone());
 
@@ -350,7 +372,7 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
     let files = match spec.format {
         PackFormat::Modrinth => spec.files.clone(),
         PackFormat::CurseForge => {
-            p.set_label("Запрос данных файлов CurseForge");
+            p.set_label(&tr("Запрос данных файлов CurseForge"));
             resolve_cf_files(core, &spec.files, &mut manual).await?
         }
     };
@@ -358,7 +380,7 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
     let mut manifest = ModsManifest::default();
     for f in &files {
         let Some(rel) = safe_rel(&f.rel_path) else {
-            manual.push(format!("пропущен файл с небезопасным путём: {}", f.rel_path));
+            manual.push(tf!("пропущен файл с небезопасным путём: {}", f.rel_path));
             continue;
         };
         let urls: Vec<String> = if spec.format == PackFormat::Modrinth {
@@ -367,7 +389,7 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
             f.urls.clone()
         };
         if urls.is_empty() {
-            manual.push(format!("{} — нет разрешённой ссылки для скачивания", f.rel_path));
+            manual.push(tf!("{} — нет разрешённой ссылки для скачивания", f.rel_path));
             continue;
         }
         if rel.starts_with("mods") {
@@ -383,12 +405,12 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
     }
     let installed = jobs.len();
     if !jobs.is_empty() {
-        p.set_label(&format!("Скачивание файлов сборки ({installed})"));
+        p.set_label(&tf!("Скачивание файлов сборки ({})", installed));
         http::download_all(&core.http, jobs, core.config.download_concurrency, p).await?;
     }
     manifest.save(&instance::mods_manifest_path(&core.paths, &inst.id))?;
 
-    p.set_label("Копирование настроек и конфигов сборки");
+    p.set_label(&tr("Копирование настроек и конфигов сборки"));
     let (a, prefixes, gd) = (archive.to_path_buf(), spec.overrides.clone(), game_dir.clone());
     let overrides = tokio::task::spawn_blocking(move || extract_overrides(&a, &prefixes, &gd)).await??;
     Ok(ImportReport { instance: inst, installed, overrides, manual, notes: vec![] })
@@ -407,12 +429,12 @@ pub async fn install_from_store_version(
     chosen: Option<&store::StoreFile>,
     p: &SharedProgress,
 ) -> Result<ImportReport> {
-    p.reset("Поиск версии сборки");
+    p.reset(&tr("Поиск версии сборки"));
     let st = core.store();
     let files = if chosen.is_some() { Vec::new() } else { st.files(source, project_id, None, None).await? };
     let best = match chosen {
         Some(f) => f,
-        None => store::best_file(&files).ok_or_else(|| anyhow!("у сборки нет доступных файлов"))?,
+        None => store::best_file(&files).ok_or_else(|| anyhow!("{}", tr("у сборки нет доступных файлов")))?,
     };
     let url = match &best.url {
         Some(u) => u.clone(),
@@ -420,10 +442,10 @@ pub async fn install_from_store_version(
             .await
             .ok()
             .flatten()
-            .ok_or_else(|| anyhow!("автор запретил установку сборки из лаунчеров — скачайте архив на сайте и перетащите в окно лаунчера"))?,
+            .ok_or_else(|| anyhow!("{}", tr("автор запретил установку сборки из лаунчеров — скачайте архив на сайте и перетащите в окно лаунчера")))?,
     };
     let dest = core.paths.cache_dir().join("modpacks").join(&best.file_name);
-    p.set_label(&format!("Скачивание {}", best.file_name));
+    p.set_label(&tf!("Скачивание {}", best.file_name));
     http::download_file(&core.http, &url, &dest, best.sha1.as_deref(), Some(p)).await?;
     let mut rep = import(core, &dest, None, p).await?;
     // аватар сборки — картинка проекта из магазина
@@ -432,7 +454,7 @@ pub async fn install_from_store_version(
             if let Ok(resp) = core.http.get(&url).send().await {
                 if let Ok(bytes) = resp.bytes().await {
                     if instance::set_icon_from_bytes(&core.paths, &rep.instance.id, &bytes).is_ok() {
-                        rep.notes.push("Установлена картинка сборки из магазина".into());
+                        rep.notes.push(tr("Установлена картинка сборки из магазина"));
                     }
                 }
             }

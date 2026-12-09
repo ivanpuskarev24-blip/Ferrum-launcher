@@ -4,6 +4,7 @@ use crate::mods::Side;
 use crate::util::split_args;
 use std::collections::HashMap;
 use std::path::Path;
+use crate::tf;
 
 /// Настройки, которые докторы могут менять; вызывающий код переносит их в Instance / ServerEntry и сохраняет.
 #[derive(Clone, Debug, Default)]
@@ -45,7 +46,7 @@ pub fn apply_local(
                 let p = mods_dir.join(file_name);
                 if p.exists() {
                     match set_enabled(&p, false) {
-                        Ok(_) => r.done.push(format!("Отключён мод {file_name} ({why})")),
+                        Ok(_) => r.done.push(tf!("Отключён мод {} ({})", file_name, why)),
                         Err(e) => r.errors.push(format!("{file_name}: {e}")),
                     }
                 }
@@ -59,31 +60,31 @@ pub fn apply_local(
                         continue;
                     }
                 }
-                r.done.push(format!("{file_name} помечен как клиентский и убран с сервера"));
+                r.done.push(tf!("{} помечен как клиентский и убран с сервера", file_name));
             }
             Action::SetMemory { mb } => {
                 settings.memory_mb = *mb;
-                r.done.push(format!("Память: {mb} МБ"));
+                r.done.push(tf!("Память: {} МБ", mb));
             }
             Action::UseJava { major } => {
                 settings.java_major = Some(*major);
-                r.done.push(format!("Будет использована Java {major}"));
+                r.done.push(tf!("Будет использована Java {}", major));
             }
             Action::RemoveJvmArg { arg } => {
                 let kept: Vec<String> = split_args(&settings.jvm_args).into_iter().filter(|t| !t.contains(arg.as_str())).collect();
                 settings.jvm_args = join_args(&kept);
-                r.done.push(format!("Из аргументов JVM убран параметр «{arg}»"));
+                r.done.push(tf!("Из аргументов JVM убран параметр «{}»", arg));
             }
             Action::ResetConfig { file } => {
                 let p = config_dir.join(file);
                 if p.exists() {
                     let bak = crate::util::with_suffix(&p, ".ferrum-bak");
                     match std::fs::rename(&p, &bak) {
-                        Ok(_) => r.done.push(format!("Конфиг {file} сохранён как резервная копия, будет создан заново")),
+                        Ok(_) => r.done.push(tf!("Конфиг {} сохранён как резервная копия, будет создан заново", file)),
                         Err(e) => r.errors.push(format!("{file}: {e}")),
                     }
                 } else {
-                    r.errors.push(format!("Конфиг {file} не найден в {}", config_dir.display()));
+                    r.errors.push(tf!("Конфиг {} не найден в {}", file, config_dir.display()));
                 }
             }
             Action::InstallDependency { .. } => r.pending.push(a.clone()),

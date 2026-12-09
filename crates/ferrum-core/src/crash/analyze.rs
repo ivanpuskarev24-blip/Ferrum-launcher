@@ -1,4 +1,6 @@
 use super::*;
+use crate::i18n::tr;
+use crate::tf;
 use crate::mods::scan::ModInfo;
 use crate::mods::Side;
 use regex::Regex;
@@ -95,8 +97,8 @@ fn rule_java(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
                 if ctx.java_major.map(|j| j < need).unwrap_or(true) {
                     out.push(finding(
                         "java-too-old",
-                        format!("Нужна Java {need} или новее"),
-                        format!("Игра или мод скомпилированы под Java {need}, а запущено на более старой."),
+                        tf!("Нужна Java {} или новее", need),
+                        tf!("Игра или мод скомпилированы под Java {}, а запущено на более старой.", need),
                         Confidence::High,
                         vec![Action::UseJava { major: need }],
                     ));
@@ -108,8 +110,8 @@ fn rule_java(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         let req = ctx.required_java.unwrap_or(if ctx.mc_version.starts_with("1.7") || ctx.mc_version.starts_with("1.12") { 8 } else { 17 });
         out.push(finding(
             "java-too-new",
-            format!("Эта сборка не работает на такой новой Java — нужна Java {req}"),
-            "Загрузчик/мод не понимает байткод новой Java.",
+            tf!("Эта сборка не работает на такой новой Java — нужна Java {}", req),
+            tr("Загрузчик/мод не понимает байткод новой Java."),
             Confidence::High,
             vec![Action::UseJava { major: req }],
         ));
@@ -117,8 +119,8 @@ fn rule_java(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
     if text.contains("cannot be cast to") && text.contains("URLClassLoader") && text.contains("jdk.internal.loader") {
         out.push(finding(
             "java-9-legacy",
-            "Старый Forge не запускается на Java 9+",
-            "Для Minecraft ≤ 1.12.2 нужна именно Java 8.",
+            tr("Старый Forge не запускается на Java 9+"),
+            tr("Для Minecraft ≤ 1.12.2 нужна именно Java 8."),
             Confidence::High,
             vec![Action::UseJava { major: 8 }],
         ));
@@ -131,16 +133,16 @@ fn rule_memory(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         if target > ctx.memory_mb {
             out.push(finding(
                 "oom",
-                "Не хватает оперативной памяти",
-                format!("Выделено {} МБ — увеличим до {} МБ.", ctx.memory_mb, target),
+                tr("Не хватает оперативной памяти"),
+                tf!("Выделено {} МБ — увеличим до {} МБ.", ctx.memory_mb, target),
                 Confidence::High,
                 vec![Action::SetMemory { mb: target }],
             ));
         } else {
             out.push(advice(
                 "oom-max",
-                "Не хватает памяти, а выделено уже максимум",
-                "Закройте другие программы, уменьшите дальность прорисовки или количество модов — выделить больше памяти нельзя.",
+                &tr("Не хватает памяти, а выделено уже максимум"),
+                &tr("Закройте другие программы, уменьшите дальность прорисовки или количество модов — выделить больше памяти нельзя."),
             ));
         }
     }
@@ -148,8 +150,8 @@ fn rule_memory(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         let target = (ctx.memory_mb / 2 / 512 * 512).max(1024);
         out.push(finding(
             "heap-reserve",
-            "Нельзя выделить столько памяти",
-            format!("Система не смогла выделить {} МБ — снизим до {} МБ.", ctx.memory_mb, target),
+            tr("Нельзя выделить столько памяти"),
+            tf!("Система не смогла выделить {} МБ — снизим до {} МБ.", ctx.memory_mb, target),
             Confidence::High,
             vec![Action::SetMemory { mb: target }],
         ));
@@ -158,8 +160,8 @@ fn rule_memory(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         let opt = c[1].trim_start_matches(['+', '-']).to_string();
         out.push(finding(
             "bad-jvm-arg",
-            format!("Неизвестный параметр JVM «{opt}»"),
-            "Параметр не поддерживается этой версией Java — уберём его из аргументов запуска.",
+            tf!("Неизвестный параметр JVM «{}»", opt),
+            tr("Параметр не поддерживается этой версией Java — уберём его из аргументов запуска."),
             Confidence::High,
             vec![Action::RemoveJvmArg { arg: opt }],
         ));
@@ -182,10 +184,10 @@ fn rule_fabric_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         }
         out.push(finding(
             "missing-dep",
-            format!("Не хватает мода-зависимости: {dep}"),
+            tf!("Не хватает мода-зависимости: {}", dep),
             match &by {
-                Some(b) => format!("Мод «{b}» требует «{dep}», но он не установлен."),
-                None => format!("Загрузчик сообщает, что нужно установить «{dep}»."),
+                Some(b) => tf!("Мод «{}» требует «{}», но он не установлен.", b, dep),
+                None => tf!("Загрузчик сообщает, что нужно установить «{}».", dep),
             },
             Confidence::High,
             vec![Action::InstallDependency { mod_id: dep, required_by: by }],
@@ -195,10 +197,10 @@ fn rule_fabric_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         if let Some(m) = find_by_id(&ctx.mods, &c[1]) {
             out.push(finding(
                 "wrong-mc",
-                format!("Мод «{}» не подходит для Minecraft {}", m.display_name(), ctx.mc_version),
-                "Мод собран под другую версию игры.",
+                tf!("Мод «{}» не подходит для Minecraft {}", m.display_name(), ctx.mc_version),
+                tr("Мод собран под другую версию игры."),
                 Confidence::Medium,
-                vec![Action::DisableMod { file_name: m.file_name.clone(), why: "версия Minecraft не подходит".into() }],
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("версия Minecraft не подходит") }],
             ));
         }
     }
@@ -220,8 +222,8 @@ fn rule_forge_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
             if !installed(ctx, &dep) {
                 out.push(finding(
                     "missing-dep",
-                    format!("Не хватает мода-зависимости: {dep}"),
-                    format!("Мод «{by}» требует «{dep}» {range}, но он не установлен."),
+                    tf!("Не хватает мода-зависимости: {}", dep),
+                    tf!("Мод «{}» требует «{}» {}, но он не установлен.", by, dep, range),
                     Confidence::High,
                     vec![Action::InstallDependency { mod_id: dep, required_by: Some(by) }],
                 ));
@@ -229,20 +231,20 @@ fn rule_forge_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         } else if is_core {
             let mut actions = vec![];
             if let Some(m) = find_by_id(&ctx.mods, &by) {
-                actions.push(Action::DisableMod { file_name: m.file_name.clone(), why: format!("требует {dep} {range}") });
+                actions.push(Action::DisableMod { file_name: m.file_name.clone(), why: tf!("требует {} {}", dep, range) });
             }
             out.push(finding(
                 "wrong-core",
-                format!("Мод «{by}» не подходит: нужен {dep} {range}, а стоит {actual}"),
-                "Версия мода не совпадает с версией игры/загрузчика.",
+                tf!("Мод «{}» не подходит: нужен {} {}, а стоит {}", by, dep, range, actual),
+                tr("Версия мода не совпадает с версией игры/загрузчика."),
                 Confidence::Medium,
                 actions,
             ));
         } else {
             out.push(advice(
                 "dep-version",
-                &format!("Неподходящая версия «{dep}»"),
-                &format!("Мод «{by}» требует «{dep}» {range}, установлено {actual}. Обновите или замените «{dep}»."),
+                &tf!("Неподходящая версия «{}»", dep),
+                &tf!("Мод «{}» требует «{}» {}, установлено {}. Обновите или замените «{}».", by, dep, range, actual, dep),
             ));
         }
     }
@@ -253,8 +255,8 @@ fn rule_forge_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         }
         out.push(finding(
             "missing-dep",
-            format!("Не хватает мода-зависимости: {dep}"),
-            format!("Мод «{by}» требует «{dep}», но он не установлен."),
+            tf!("Не хватает мода-зависимости: {}", dep),
+            tf!("Мод «{}» требует «{}», но он не установлен.", by, dep),
             Confidence::High,
             vec![Action::InstallDependency { mod_id: dep, required_by: Some(by) }],
         ));
@@ -276,14 +278,14 @@ fn rule_legacy_missing(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
             if matches!(low.as_str(), "forge" | "fml" | "minecraft") {
                 out.push(advice(
                     "legacy-forge-version",
-                    "Нужна другая версия Forge",
-                    &format!("Мод «{by}» требует {dep} другой версии — поставьте подходящий Forge."),
+                    &tr("Нужна другая версия Forge"),
+                    &tf!("Мод «{}» требует {} другой версии — поставьте подходящий Forge.", by, dep),
                 ));
             } else if !installed(ctx, &dep) {
                 out.push(finding(
                     "missing-dep",
-                    format!("Не хватает мода-зависимости: {dep}"),
-                    format!("Мод «{by}» требует «{dep}», но он не установлен."),
+                    tf!("Не хватает мода-зависимости: {}", dep),
+                    tf!("Мод «{}» требует «{}», но он не установлен.", by, dep),
                     Confidence::High,
                     vec![Action::InstallDependency { mod_id: dep, required_by: Some(by.clone()) }],
                 ));
@@ -293,8 +295,8 @@ fn rule_legacy_missing(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
     if !found && text.contains("MissingModsException") {
         out.push(advice(
             "missing-mods",
-            "Не хватает модов-зависимостей",
-            "Forge сообщает об отсутствующих модах — посмотрите строку MissingModsException в логе и установите перечисленные моды.",
+            &tr("Не хватает модов-зависимостей"),
+            &tr("Forge сообщает об отсутствующих модах — посмотрите строку MissingModsException в логе и установите перечисленные моды."),
         ));
     }
 }
@@ -313,16 +315,16 @@ fn rule_server_client_class(ctx: &CrashContext, text: &str, out: &mut Vec<Findin
         let clear = s.get(1).map(|x| *n > x.1).unwrap_or(true);
         out.push(finding(
             "client-mod-on-server",
-            format!("Клиентский мод на сервере: «{}»", top.display_name()),
-            "Мод использует классы клиента Minecraft, которых нет на сервере. Уберём его с сервера и запомним, что он клиентский.",
+            tf!("Клиентский мод на сервере: «{}»", top.display_name()),
+            tr("Мод использует классы клиента Minecraft, которых нет на сервере. Уберём его с сервера и запомним, что он клиентский."),
             if clear { Confidence::High } else { Confidence::Medium },
             vec![Action::MarkClientOnly { file_name: top.file_name.clone() }],
         ));
     } else {
         out.push(advice(
             "client-mod-unknown",
-            "На сервере есть клиентский мод",
-            "В логе видно обращение к клиентским классам, но найти мод по стеку не удалось. Отключайте подозрительные мод-клиенты (оптимизация, миникарты, шейдеры) по одному.",
+            &tr("На сервере есть клиентский мод"),
+            &tr("В логе видно обращение к клиентским классам, но найти мод по стеку не удалось. Отключайте подозрительные мод-клиенты (оптимизация, миникарты, шейдеры) по одному."),
         ));
     }
 }
@@ -348,10 +350,10 @@ fn rule_mixin(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         if let Some(m) = find_by_id(&ctx.mods, &id) {
             out.push(finding(
                 "mixin",
-                format!("Ошибка Mixin в моде «{}»", m.display_name()),
-                "Мод не смог внедриться в игру — обычно конфликт с другим модом или неподходящая версия.",
+                tf!("Ошибка Mixin в моде «{}»", m.display_name()),
+                tr("Мод не смог внедриться в игру — обычно конфликт с другим модом или неподходящая версия."),
                 Confidence::Medium,
-                vec![Action::DisableMod { file_name: m.file_name.clone(), why: "ошибка Mixin".into() }],
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("ошибка Mixin") }],
             ));
         }
     }
@@ -361,8 +363,8 @@ fn rule_config(text: &str, out: &mut Vec<Finding>) {
     for c in re!(r"Failed loading config file ([\w.\-]+\.toml) of type \w+ for (?:modid )?([\w.\-]+)").captures_iter(text) {
         out.push(finding(
             "bad-config",
-            format!("Повреждён конфиг {}", &c[1]),
-            format!("Мод «{}» не смог прочитать конфиг — переименуем его, мод создаст новый.", &c[2]),
+            tf!("Повреждён конфиг {}", &c[1]),
+            tf!("Мод «{}» не смог прочитать конфиг — переименуем его, мод создаст новый.", &c[2]),
             Confidence::High,
             vec![Action::ResetConfig { file: c[1].to_string() }],
         ));
@@ -385,15 +387,15 @@ fn rule_corrupt_jar(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
             matched = true;
             out.push(finding(
                 "corrupt-jar",
-                format!("Повреждён файл {}", m.file_name),
-                "jar-файл не открывается (недокачан или повреждён). Отключим его — скачайте мод заново.",
+                tf!("Повреждён файл {}", m.file_name),
+                tr("jar-файл не открывается (недокачан или повреждён). Отключим его — скачайте мод заново."),
                 Confidence::Medium,
-                vec![Action::DisableMod { file_name: m.file_name.clone(), why: "повреждённый jar".into() }],
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("повреждённый jar") }],
             ));
         }
     }
     if !matched && re!(r"zip END header not found|invalid LOC header|Invalid or corrupt jarfile").is_match(text) {
-        out.push(advice("corrupt-jar-unknown", "Повреждён один из jar-файлов", "Один из файлов недокачан. Перекачайте последние добавленные моды."));
+        out.push(advice("corrupt-jar-unknown", &tr("Повреждён один из jar-файлов"), &tr("Один из файлов недокачан. Перекачайте последние добавленные моды.")));
     }
 }
 
@@ -401,8 +403,8 @@ fn rule_gpu_and_native(text: &str, out: &mut Vec<Finding>) {
     if text.contains("GLFW error 65542") || text.contains("does not appear to support OpenGL") || text.contains("Pixel format not accelerated") {
         out.push(advice(
             "opengl",
-            "Проблема с видеодрайвером (OpenGL)",
-            "Обновите драйвер видеокарты и запускайте игру на дискретной видеокарте (настройки графики Windows).",
+            &tr("Проблема с видеодрайвером (OpenGL)"),
+            &tr("Обновите драйвер видеокарты и запускайте игру на дискретной видеокарте (настройки графики Windows)."),
         ));
     }
     if let Some(c) = re!(r"Problematic frame:\s*\n#\s*C\s+\[([\w.\-]+\.dll)").captures(text) {
@@ -410,14 +412,14 @@ fn rule_gpu_and_native(text: &str, out: &mut Vec<Finding>) {
         if re!(r"(?i)(nvoglv\d+|atio6axx|atioglxx|ig\w*icd\d+|igd\w*umd\d+|amdxx\d+|amdxc\d+|nvwgf2umx)\.dll").is_match(&dll) {
             out.push(advice(
                 "gpu-crash",
-                &format!("Падение в драйвере видеокарты ({dll})"),
-                "Обновите или переустановите драйвер видеокарты; отключите оверлеи (Steam, Discord, MSI Afterburner).",
+                &tf!("Падение в драйвере видеокарты ({})", dll),
+                &tr("Обновите или переустановите драйвер видеокарты; отключите оверлеи (Steam, Discord, MSI Afterburner)."),
             ));
         } else {
             out.push(advice(
                 "native-crash",
-                &format!("Нативное падение JVM в {dll}"),
-                &format!("Крэш произошёл в библиотеке {dll}. Если это оверлей/хук (Steam, Discord, RTSS, GeForce Experience) — отключите его."),
+                &tf!("Нативное падение JVM в {}", dll),
+                &tf!("Крэш произошёл в библиотеке {}. Если это оверлей/хук (Steam, Discord, RTSS, GeForce Experience) — отключите его.", dll),
             ));
         }
     }
@@ -428,10 +430,10 @@ fn rule_server_misc(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         return;
     }
     if text.contains("You need to agree to the EULA") {
-        out.push(advice("eula", "Не принято EULA", "Примите лицензионное соглашение Minecraft (EULA) в настройках сервера и запустите снова."));
+        out.push(advice("eula", &tr("Не принято EULA"), &tr("Примите лицензионное соглашение Minecraft (EULA) в настройках сервера и запустите снова.")));
     }
     if text.contains("FAILED TO BIND TO PORT") || text.contains("Address already in use") {
-        out.push(advice("port-busy", "Порт сервера занят", "Другой сервер/программа уже использует этот порт. Закройте её или смените server-port в настройках сервера."));
+        out.push(advice("port-busy", &tr("Порт сервера занят"), &tr("Другой сервер/программа уже использует этот порт. Закройте её или смените server-port в настройках сервера.")));
     }
 }
 
@@ -458,12 +460,12 @@ fn static_checks(ctx: &CrashContext, out: &mut Vec<Finding>) {
         let keep = list.pop().unwrap();
         let actions: Vec<Action> = list
             .iter()
-            .map(|m| Action::DisableMod { file_name: m.file_name.clone(), why: format!("дубликат «{id}»") })
+            .map(|m| Action::DisableMod { file_name: m.file_name.clone(), why: tf!("дубликат «{}»", id) })
             .collect();
         out.push(finding(
             "duplicate-mod",
-            format!("Мод «{id}» установлен несколько раз"),
-            format!("Оставим {}, остальные отключим.", keep.file_name),
+            tf!("Мод «{}» установлен несколько раз", id),
+            tf!("Оставим {}, остальные отключим.", keep.file_name),
             Confidence::High,
             actions,
         ));
@@ -473,12 +475,66 @@ fn static_checks(ctx: &CrashContext, out: &mut Vec<Finding>) {
         for m in ctx.mods.iter().filter(|m| m.enabled && m.meta_side == Side::Client) {
             out.push(finding(
                 "client-mod-on-server",
-                format!("Клиентский мод на сервере: «{}»", m.display_name()),
-                format!("Мод сам объявляет себя клиентским ({}).", m.side_reason),
+                tf!("Клиентский мод на сервере: «{}»", m.display_name()),
+                tf!("Мод сам объявляет себя клиентским ({}).", m.side_reason),
                 Confidence::High,
                 vec![Action::MarkClientOnly { file_name: m.file_name.clone() }],
             ));
         }
+    }
+}
+
+/// Известные несовместимые пары модов: (названия группы A, группа B, пояснение).
+/// Группы сопоставляются по id мода или началу имени файла. Какую сторону отключать, решает `pick_loser`.
+const CONFLICTS: &[(&[&str], &[&str], &str)] = &[
+    (&["sodium"], &["embeddium", "rubidium"], "Sodium и Embeddium/Rubidium — два варианта одного и того же мода оптимизации графики (Embeddium — порт Sodium для Forge/NeoForge). Вместе они вызывают краш при запуске."),
+    (&["embeddium"], &["rubidium"], "Rubidium и Embeddium — старый и новый порт Sodium для Forge, одновременно работать не могут."),
+    (&["iris"], &["oculus"], "Iris (Fabric) и Oculus (Forge) — один и тот же мод шейдеров для разных загрузчиков."),
+    (&["optifine", "optifabric", "optifine-"], &["sodium", "embeddium", "rubidium", "iris", "oculus"], "OptiFine конфликтует с модами оптимизации графики и шейдеров (Sodium, Embeddium, Rubidium, Iris, Oculus)."),
+];
+
+fn mods_matching<'a>(ctx: &'a CrashContext, keys: &[&str]) -> Vec<&'a ModInfo> {
+    ctx.mods
+        .iter()
+        .filter(|m| m.enabled)
+        .filter(|m| {
+            let id = m.mod_id.as_deref().map(str::to_lowercase).unwrap_or_default();
+            let file = m.file_name.to_lowercase();
+            keys.iter().any(|k| id == *k || file.starts_with(k) || file.starts_with(&format!("{k}-")))
+        })
+        .collect()
+}
+
+/// Какую сторону отключить: для графических портов остаётся тот, что родной для загрузчика сборки.
+fn first_wins(ctx: &CrashContext, a: &[&str]) -> bool {
+    let forge_like = matches!(ctx.loader, Loader::Forge | Loader::NeoForge);
+    match a[0] {
+        "sodium" => !forge_like,   // Fabric/Quilt: оставляем Sodium; Forge: Embeddium
+        "iris" => !forge_like,     // Fabric/Quilt: Iris; Forge: Oculus
+        "embeddium" => true,       // против Rubidium побеждает Embeddium
+        _ => false,                // OptiFine всегда проигрывает
+    }
+}
+
+fn rule_known_conflicts(ctx: &CrashContext, out: &mut Vec<Finding>) {
+    for (a, b, note) in CONFLICTS {
+        let (ma, mb) = (mods_matching(ctx, a), mods_matching(ctx, b));
+        if ma.is_empty() || mb.is_empty() {
+            continue;
+        }
+        let (keep, drop) = if first_wins(ctx, a) { (&ma, &mb) } else { (&mb, &ma) };
+        // OptiFine — всегда отключаем его сторону, а не графические моды
+        let (keep, drop) = if a[0] == "optifine" { (&mb, &ma) } else { (keep, drop) };
+        let names = |v: &Vec<&ModInfo>| v.iter().map(|m| m.display_name()).collect::<Vec<_>>().join(", ");
+        out.push(finding(
+            "known-conflict",
+            tf!("Несовместимые моды: {} и {}", names(&ma), names(&mb)),
+            format!("{} {}", tr(note), tf!("Оставим: {}; отключим: {}.", names(keep), names(drop))),
+            Confidence::High,
+            drop.iter()
+                .map(|m| Action::DisableMod { file_name: m.file_name.clone(), why: tr("несовместим с другим установленным модом") })
+                .collect(),
+        ));
     }
 }
 
@@ -518,22 +574,23 @@ pub fn analyze(ctx: &CrashContext, input: &CrashInput) -> RepairPlan {
     rule_gpu_and_native(&text, &mut out);
     rule_server_misc(ctx, &text, &mut out);
     static_checks(ctx, &mut out);
+    rule_known_conflicts(ctx, &mut out);
 
     if out.is_empty() {
         let s = suspects(&text, &ctx.mods);
         if let Some((m, n)) = s.first() {
             out.push(finding(
                 "suspect",
-                format!("Вероятный виновник: «{}»", m.display_name()),
-                format!("Мод встречается в стеке ошибки ({n} раз). Это догадка — отключите мод и проверьте запуск."),
+                tf!("Вероятный виновник: «{}»", m.display_name()),
+                tf!("Мод встречается в стеке ошибки ({} раз). Это догадка — отключите мод и проверьте запуск.", n),
                 Confidence::Low,
-                vec![Action::DisableMod { file_name: m.file_name.clone(), why: "вероятный виновник краша".into() }],
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("вероятный виновник краша") }],
             ));
         } else if input.exit_code.map(|c| c != 0).unwrap_or(false) || !text.trim().is_empty() {
             out.push(advice(
                 "unknown",
-                "Причину определить не удалось",
-                "Автоматических совпадений нет. Откройте последний crash-report / latest.log: нужная строка обычно после «Caused by:».",
+                &tr("Причину определить не удалось"),
+                &tr("Автоматических совпадений нет. Откройте последний crash-report / latest.log: нужная строка обычно после «Caused by:»."),
             ));
         }
     }
@@ -661,5 +718,22 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         inp.hs_err = Some("# Problematic frame:\n# C  [ig9icd64.dll+0x123]\n".into());
         let plan = analyze(&ctx(GameSide::Client, vec![]), &inp);
         assert!(plan.findings.iter().any(|f| f.id == "gpu-crash"));
+    }
+
+    #[test]
+    fn known_conflicts_sodium_embeddium() {
+        let mods = vec![mk("sodium-fabric-0.5.jar", "sodium", "0.5", &[]), mk("embeddium-0.3.jar", "embeddium", "0.3", &[]), mk("optifine_HD_U.jar", "optifine", "1", &[])];
+        let plan = analyze(&ctx(GameSide::Client, mods.clone()), &input("Mixin apply failed"));
+        assert!(plan.findings.iter().any(|f| f.id == "known-conflict"));
+        // Fabric: оставляем Sodium, отключаем Embeddium и OptiFine
+        assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name == "embeddium-0.3.jar")));
+        assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name == "optifine_HD_U.jar")));
+        assert!(!plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name.starts_with("sodium"))));
+        // Forge: наоборот
+        let mut c = ctx(GameSide::Client, mods);
+        c.loader = Loader::Forge;
+        let plan = analyze(&c, &input(""));
+        assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name.starts_with("sodium"))));
+        assert!(!plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name == "embeddium-0.3.jar")));
     }
 }

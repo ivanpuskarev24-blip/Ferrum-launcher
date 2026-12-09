@@ -17,7 +17,7 @@ fn class_id(k: ProjectKind) -> u32 {
 
 fn require_key(key: &str) -> Result<()> {
     if key.trim().is_empty() {
-        bail!("для CurseForge нужен API-ключ: получите его на console.curseforge.com и вставьте в настройках");
+        bail!("{}", crate::i18n::tr("для CurseForge нужен API-ключ: получите его на console.curseforge.com и вставьте в настройках"));
     }
     Ok(())
 }
@@ -253,9 +253,9 @@ pub async fn check_key(c: &reqwest::Client, key: &str) -> Result<()> {
         return Ok(());
     }
     if code == reqwest::StatusCode::FORBIDDEN || code == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("CurseForge не принял ключ ({code}): проверьте, что скопирован весь ключ целиком (он начинается с $2a$) без пробелов");
+        bail!("{}", crate::tf!("CurseForge не принял ключ ({}): проверьте, что скопирован весь ключ целиком (он начинается с $2a$) без пробелов", code));
     }
-    bail!("CurseForge ответил {code}")
+    bail!("{}", crate::tf!("CurseForge ответил {}", code))
 }
 
 pub async fn project(c: &reqwest::Client, key: &str, id: &str) -> Result<StoreProject> {

@@ -70,7 +70,7 @@ impl Config {
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         std::fs::create_dir_all(&paths.root)?;
-        std::fs::write(paths.config_file(), serde_json::to_string_pretty(self)?)?;
+        crate::util::write_atomic(&paths.config_file(), serde_json::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 }

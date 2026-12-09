@@ -2,6 +2,8 @@ use super::manifest::InstalledRecord;
 use super::scan::ModInfo;
 use super::Side;
 use std::collections::HashMap;
+use crate::tf;
+use crate::i18n::tr;
 
 /// Моды, которые заведомо клиентские (рендер, миникарты, меню). Эвристика — можно переопределить вручную.
 const KNOWN_CLIENT_ONLY: &[&str] = &[
@@ -23,10 +25,10 @@ fn from_store(r: &InstalledRecord) -> Option<Decision> {
     let c = r.client_side.as_deref().unwrap_or("");
     let s = r.server_side.as_deref().unwrap_or("");
     if s == "unsupported" && c != "unsupported" {
-        return Some(Decision { side: Side::Client, reason: format!("{}: сервер не поддерживается", r.source) });
+        return Some(Decision { side: Side::Client, reason: tf!("{}: сервер не поддерживается", r.source) });
     }
     if c == "unsupported" && s != "unsupported" {
-        return Some(Decision { side: Side::Server, reason: format!("{}: клиент не поддерживается", r.source) });
+        return Some(Decision { side: Side::Server, reason: tf!("{}: клиент не поддерживается", r.source) });
     }
     None
 }
@@ -40,7 +42,7 @@ pub fn classify(
 ) -> Decision {
     let key = info.file_name.trim_end_matches(".disabled").to_string();
     if let Some(side) = overrides.get(&key) {
-        return Decision { side: *side, reason: "задано вручную".into() };
+        return Decision { side: *side, reason: tr("задано вручную") };
     }
     if matches!(info.meta_side, Side::Client | Side::Server) {
         return Decision { side: info.meta_side, reason: info.side_reason.clone() };
@@ -54,12 +56,12 @@ pub fn classify(
     let id = info.mod_id.clone().unwrap_or_default().to_lowercase();
     let file = info.file_name.to_lowercase();
     if KNOWN_CLIENT_ONLY.iter().any(|k| id == *k || (!id.is_empty() && id.starts_with(k) && k.len() > 5) || file.starts_with(k)) {
-        return Decision { side: Side::Client, reason: "в списке известных клиентских модов".into() };
+        return Decision { side: Side::Client, reason: tr("в списке известных клиентских модов") };
     }
     if info.meta_side == Side::Both {
         return Decision { side: Side::Both, reason: info.side_reason.clone() };
     }
-    Decision { side: Side::Unknown, reason: "мод не объявляет сторону".into() }
+    Decision { side: Side::Unknown, reason: tr("мод не объявляет сторону") }
 }
 
 #[cfg(test)]

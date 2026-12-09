@@ -68,8 +68,8 @@ fn batches(items: &[(usize, String)]) -> Vec<Vec<(usize, String)>> {
 /// Достаёт массив строк из ответа модели (она может обернуть JSON в ```).
 pub fn parse_array(text: &str) -> Result<Vec<String>> {
     let t = text.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    let v: Value = serde_json::from_str(t).context("модель вернула не JSON")?;
-    let arr = v.as_array().ok_or_else(|| anyhow!("ожидался массив строк"))?;
+    let v: Value = serde_json::from_str(t).context(crate::i18n::tr("модель вернула не JSON"))?;
+    let arr = v.as_array().ok_or_else(|| anyhow!("{}", crate::i18n::tr("ожидался массив строк")))?;
     Ok(arr.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
 }
 
@@ -85,23 +85,35 @@ async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str
         "contents": [{ "parts": [{ "text": prompt }] }],
         "generationConfig": { "temperature": 0.2, "responseMimeType": "application/json" }
     });
-    let resp = c
-        .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
-        .header("x-goog-api-key", key)
-        .timeout(std::time::Duration::from_secs(90))
-        .json(&body)
-        .send()
-        .await?;
+    const HOST: &str = "generativelanguage.googleapis.com";
+    let url = format!("https://{HOST}/v1beta/models/{model}:generateContent");
+    let send = |cl: reqwest::Client| {
+        let (url, body) = (url.clone(), body.clone());
+        async move {
+            cl.post(url).header("x-goog-api-key", key).timeout(std::time::Duration::from_secs(90)).json(&body).send().await
+        }
+    };
+    // Системный DNS не отдал адрес / соединение не открылось → пробуем тот же запрос через DNS-over-HTTPS.
+    let resp = match send(c.clone()).await {
+        Ok(r) => r,
+        Err(e) if e.is_connect() || e.is_timeout() => {
+            let alt = crate::http::client_with_doh(HOST)
+                .await
+                .map_err(|d| anyhow!("{}", crate::tf!("Gemini недоступен: {}; запасной DNS тоже не помог: {}", e, format!("{d:#}"))))?;
+            send(alt).await.map_err(|e2| anyhow!("{}", crate::tf!("Gemini недоступен ни через системный DNS, ни через DoH: {}", e2)))?
+        }
+        Err(e) => return Err(e.into()),
+    };
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let msg = v["error"]["message"].as_str().unwrap_or("");
-        bail!("Gemini ответил {status}: {msg}");
+        bail!("{}", crate::tf!("Gemini ответил {}: {}", status, msg));
     }
-    let text = v["candidates"][0]["content"]["parts"][0]["text"].as_str().ok_or_else(|| anyhow!("пустой ответ Gemini"))?;
+    let text = v["candidates"][0]["content"]["parts"][0]["text"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("пустой ответ Gemini")))?;
     let arr = parse_array(text)?;
     if arr.len() != texts.len() {
-        bail!("Gemini вернул {} строк вместо {}", arr.len(), texts.len());
+        bail!("{}", crate::tf!("Gemini вернул {} строк вместо {}", arr.len(), texts.len()));
     }
     Ok(arr)
 }
@@ -109,7 +121,7 @@ async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str
 /// Переводит описание на `lang` («Russian» / «English»).
 pub async fn translate_blocks(c: &reqwest::Client, key: &str, model: &str, lang: &str, blocks: &[Block]) -> Result<Vec<Block>> {
     if key.trim().is_empty() {
-        bail!("для перевода нужен ключ Gemini API (бесплатный, aistudio.google.com) — вставьте его в «Настройках»");
+        bail!("{}", crate::i18n::tr("для перевода нужен ключ Gemini API (бесплатный, aistudio.google.com) — вставьте его в «Настройках»"));
     }
     let items = collect_texts(blocks);
     let mut done: Vec<(usize, String)> = vec![];

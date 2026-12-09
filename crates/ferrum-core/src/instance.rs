@@ -1,3 +1,5 @@
+use crate::i18n::tr;
+use crate::tf;
 use crate::loaders::Loader;
 use crate::mods::Side;
 use crate::paths::Paths;
@@ -74,18 +76,18 @@ pub fn icon_path(paths: &Paths, id: &str) -> PathBuf {
 
 /// Сохраняет картинку как аватар сборки: квадрат 128×128 PNG (png/jpg/webp на входе).
 pub fn set_icon_from_bytes(paths: &Paths, id: &str, bytes: &[u8]) -> Result<()> {
-    let img = image::load_from_memory(bytes).map_err(|e| anyhow::anyhow!("не удалось прочитать картинку: {e}"))?;
+    let img = image::load_from_memory(bytes).map_err(|e| anyhow::anyhow!("{}", tf!("не удалось прочитать картинку: {}", e)))?;
     let sq = img.resize_to_fill(128, 128, image::imageops::FilterType::Lanczos3);
     std::fs::create_dir_all(instance_dir(paths, id))?;
     sq.save_with_format(icon_path(paths, id), image::ImageFormat::Png)
-        .map_err(|e| anyhow::anyhow!("не удалось сохранить иконку: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("{}", tf!("не удалось сохранить иконку: {}", e)))?;
     Ok(())
 }
 
 pub fn set_icon_from_file(paths: &Paths, id: &str, file: &std::path::Path) -> Result<()> {
     let len = std::fs::metadata(file)?.len();
     if len > 25 * 1024 * 1024 {
-        bail!("картинка слишком большая ({} МБ)", len / 1024 / 1024);
+        bail!("{}", tf!("картинка слишком большая ({} МБ)", len / 1024 / 1024));
     }
     set_icon_from_bytes(paths, id, &std::fs::read(file)?)
 }
@@ -145,7 +147,7 @@ pub fn create(
 ) -> Result<Instance> {
     let name = name.trim();
     if name.is_empty() {
-        bail!("укажите название сборки");
+        bail!("{}", tr("укажите название сборки"));
     }
     let base = slugify(name, "instance");
     let mut id = base.clone();

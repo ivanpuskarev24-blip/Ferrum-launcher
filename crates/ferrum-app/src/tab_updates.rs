@@ -1,7 +1,7 @@
 //! Обновления установленного: моды, ресурспаки, шейдеры (сборка) и моды/плагины (сервер).
 use crate::app::*;
 use crate::i18n::tr;
-use crate::tf;
+use ferrum_core::tf;
 use eframe::egui;
 use ferrum_core::instance;
 use ferrum_core::loaders::Loader;

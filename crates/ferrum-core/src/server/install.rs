@@ -1,3 +1,5 @@
+use crate::i18n::tr;
+use crate::tf;
 use super::cores::ServerCore;
 use super::{data_dir, ServerEntry};
 use crate::http;
@@ -30,7 +32,7 @@ async fn vanilla_server_jar(
     let d = json
         .downloads
         .and_then(|d| d.server)
-        .ok_or_else(|| anyhow!("у версии {mc} нет серверного jar (до 1.2.5 его не было)"))?;
+        .ok_or_else(|| anyhow!("{}", tf!("у версии {} нет серверного jar (до 1.2.5 его не было)", mc)))?;
     http::download_file(c, &d.url, dest, d.sha1.as_deref(), Some(progress)).await
 }
 
@@ -94,7 +96,7 @@ pub async fn install_server(
     let dir = data_dir(paths, &entry.id);
     std::fs::create_dir_all(dir.join("mods"))?;
     let mc = entry.mc_version.as_str();
-    progress.set_label(&format!("Установка сервера {}", entry.core.info().name));
+    progress.set_label(&tf!("Установка сервера {}", entry.core.info().name));
     match entry.core {
         ServerCore::Vanilla => {
             vanilla_server_jar(paths, c, manifest, mc, &dir.join("server.jar"), progress).await?;
@@ -104,7 +106,7 @@ pub async fn install_server(
                 Some(b) => b.clone(),
                 None => {
                     let r: PaperBuilds = http::get_json(c, &format!("https://api.papermc.io/v2/projects/paper/versions/{mc}")).await?;
-                    r.builds.last().ok_or_else(|| anyhow!("для Paper нет сборок {mc}"))?.to_string()
+                    r.builds.last().ok_or_else(|| anyhow!("{}", tf!("для Paper нет сборок {}", mc)))?.to_string()
                 }
             };
             let base = format!("https://api.papermc.io/v2/projects/paper/versions/{mc}/builds/{build}");
@@ -124,14 +126,14 @@ pub async fn install_server(
                     .await?
                     .into_iter()
                     .next()
-                    .ok_or_else(|| anyhow!("для Fabric нет загрузчика под {mc}"))?,
+                    .ok_or_else(|| anyhow!("{}", tf!("для Fabric нет загрузчика под {}", mc)))?,
             };
             let installers: Vec<FabricInstaller> = http::get_json(c, "https://meta.fabricmc.net/v2/versions/installer").await?;
             let inst = installers
                 .iter()
                 .find(|i| i.stable)
                 .or(installers.first())
-                .ok_or_else(|| anyhow!("не найден установщик Fabric"))?;
+                .ok_or_else(|| anyhow!("{}", tr("не найден установщик Fabric")))?;
             let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/{}/server/jar", inst.version);
             http::download_file(c, &url, &dir.join("fabric-server-launch.jar"), None, Some(progress)).await?;
         }
@@ -142,24 +144,24 @@ pub async fn install_server(
                     .await?
                     .into_iter()
                     .next()
-                    .ok_or_else(|| anyhow!("для Quilt нет загрузчика под {mc}"))?,
+                    .ok_or_else(|| anyhow!("{}", tf!("для Quilt нет загрузчика под {}", mc)))?,
             };
             let list: Vec<QuiltInstaller> = http::get_json(c, "https://meta.quiltmc.org/v3/versions/installer").await?;
-            let inst = pick_quilt_installer(&list).ok_or_else(|| anyhow!("не найден установщик Quilt"))?;
+            let inst = pick_quilt_installer(&list).ok_or_else(|| anyhow!("{}", tr("не найден установщик Quilt")))?;
             let installer = paths.cache_dir().join(format!("quilt-installer-{}.jar", inst.version));
             http::download_file(c, &inst.url, &installer, None, Some(progress)).await?;
-            progress.set_label("Установка сервера Quilt (качается игра и библиотеки)");
+            progress.set_label(&tr("Установка сервера Quilt (качается игра и библиотеки)"));
             let mut cmd = tokio::process::Command::new(java);
             cmd.args(quilt_install_args(&installer, mc, &lv, &dir)).current_dir(&dir).stdin(std::process::Stdio::null());
             hide_window(&mut cmd);
             let out = tokio::time::timeout(Duration::from_secs(900), cmd.output())
                 .await
-                .map_err(|_| anyhow!("установщик Quilt завис (15 минут)"))?
-                .with_context(|| format!("не удалось запустить Java: {}", java.display()))?;
+                .map_err(|_| anyhow!("{}", tr("установщик Quilt завис (15 минут)")))?
+                .with_context(|| tf!("не удалось запустить Java: {}", java.display()))?;
             if !dir.join("quilt-server-launch.jar").is_file() {
                 let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 let tail: Vec<&str> = text.lines().rev().take(12).collect();
-                bail!("установщик Quilt не создал файлы сервера (код {:?}):\n{}", out.status.code(), tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+                bail!("{}", tf!("установщик Quilt не создал файлы сервера (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
             }
         }
         ServerCore::Forge | ServerCore::NeoForge => {
@@ -170,7 +172,7 @@ pub async fn install_server(
                     .await?
                     .into_iter()
                     .next()
-                    .ok_or_else(|| anyhow!("для {} нет версий под {mc}", loader.label()))?,
+                    .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под {}", loader.label(), mc)))?,
             };
             let (url, fname) = forge::installer_url(loader, mc, &lv);
             let installer = paths.cache_dir().join(fname);
@@ -179,18 +181,18 @@ pub async fn install_server(
                 // старые установщики качают ванильный сервер с мёртвого адреса — кладём jar заранее
                 vanilla_server_jar(paths, c, manifest, mc, &dir.join(format!("minecraft_server.{mc}.jar")), progress).await?;
             }
-            progress.set_label("Установка сервера (может занять несколько минут)");
+            progress.set_label(&tr("Установка сервера (может занять несколько минут)"));
             let mut cmd = tokio::process::Command::new(java);
             cmd.arg("-jar").arg(&installer).arg("--installServer").current_dir(&dir).stdin(std::process::Stdio::null());
             hide_window(&mut cmd);
             let out = tokio::time::timeout(Duration::from_secs(900), cmd.output())
                 .await
-                .map_err(|_| anyhow!("установщик завис (15 минут)"))?
-                .with_context(|| format!("не удалось запустить Java: {}", java.display()))?;
+                .map_err(|_| anyhow!("{}", tr("установщик завис (15 минут)")))?
+                .with_context(|| tf!("не удалось запустить Java: {}", java.display()))?;
             if detect_launch(&dir).is_err() {
                 let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 let tail: Vec<&str> = text.lines().rev().take(12).collect();
-                bail!("установщик не создал файлы сервера (код {:?}):\n{}", out.status.code(), tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+                bail!("{}", tf!("установщик не создал файлы сервера (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
             }
         }
     }
@@ -244,7 +246,7 @@ pub fn detect_launch(dir: &Path) -> Result<Vec<String>> {
     if dir.join("server.jar").is_file() {
         return Ok(vec!["-jar".into(), "server.jar".into(), "nogui".into()]);
     }
-    bail!("в папке сервера нет файлов для запуска — сначала выполните установку")
+    bail!("{}", tr("в папке сервера нет файлов для запуска — сначала выполните установку"))
 }
 
 #[cfg(test)]
