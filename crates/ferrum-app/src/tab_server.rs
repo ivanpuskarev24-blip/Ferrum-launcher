@@ -292,6 +292,8 @@ impl App {
 
         ui.separator();
         ui.heading(tr("Консоль"));
+        let console_text = self.server_log.iter().cloned().collect::<Vec<_>>().join("\n");
+        crate::tab_play::log_buttons(ui, &console_text, &self.core.paths.root, "server-log.txt", &mut self.status);
         let h = (ui.available_height() - 40.0).max(120.0);
         egui::ScrollArea::vertical().id_salt("srv_console").max_height(h).stick_to_bottom(true).show(ui, |ui| {
             ui.set_width(ui.available_width());
