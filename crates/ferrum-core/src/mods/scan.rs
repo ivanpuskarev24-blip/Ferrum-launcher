@@ -498,3 +498,49 @@ side="BOTH"
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Удаляет мод (файл, включённый или выключенный) и его запись в манифесте установленного.
+pub fn remove_mod(dir: &Path, manifest_path: &Path, file_name: &str) -> anyhow::Result<()> {
+    let base = file_name.trim_end_matches(".disabled");
+    if base.is_empty() || base.contains(['/', '\\']) || base.contains("..") {
+        anyhow::bail!("{}", crate::tf!("недопустимое имя файла: {}", file_name));
+    }
+    for name in [base.to_string(), format!("{base}.disabled")] {
+        let p = dir.join(&name);
+        if p.is_file() {
+            std::fs::remove_file(&p)?;
+        }
+    }
+    if manifest_path.exists() {
+        let mut m = crate::mods::manifest::ModsManifest::load(manifest_path);
+        let removed = m.mods.remove(base).is_some() | m.mods.remove(&format!("{base}.disabled")).is_some();
+        if removed {
+            m.save(manifest_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod remove_tests {
+    use super::*;
+
+    #[test]
+    fn removes_file_disabled_copy_and_manifest_entry() {
+        let dir = std::env::temp_dir().join(format!("ferrum-rm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.jar.disabled"), b"x").unwrap();
+        std::fs::write(dir.join("b.jar"), b"x").unwrap();
+        let mf = dir.join("m.json");
+        let mut m = crate::mods::manifest::ModsManifest::default();
+        m.mods.insert("a.jar".into(), Default::default());
+        m.mods.insert("b.jar".into(), Default::default());
+        m.save(&mf).unwrap();
+        remove_mod(&dir, &mf, "a.jar.disabled").unwrap();
+        assert!(!dir.join("a.jar.disabled").exists() && dir.join("b.jar").exists());
+        let m = crate::mods::manifest::ModsManifest::load(&mf);
+        assert!(!m.mods.contains_key("a.jar") && m.mods.contains_key("b.jar"));
+        assert!(remove_mod(&dir, &mf, "../x.jar").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

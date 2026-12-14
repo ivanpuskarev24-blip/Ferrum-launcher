@@ -32,6 +32,10 @@ pub struct Config {
     /// Ключ Gemini API для перевода описаний проектов (бесплатный, aistudio.google.com).
     pub gemini_api_key: String,
     pub gemini_model: String,
+    /// Прокси для всех загрузок: http://host:port, https://… или socks5://host:port (пусто = без прокси).
+    pub proxy_url: String,
+    /// Зеркало BMCLAPI для файлов Mojang/Forge/Fabric: "off", "fallback" (если основной сервер не отвечает) или "prefer" (сначала зеркало).
+    pub mirror_mode: String,
 }
 
 impl Default for Config {
@@ -56,6 +60,8 @@ impl Default for Config {
             language: "ru".into(),
             gemini_api_key: String::new(),
             gemini_model: "gemini-2.5-flash".into(),
+            proxy_url: String::new(),
+            mirror_mode: "fallback".into(),
         }
     }
 }

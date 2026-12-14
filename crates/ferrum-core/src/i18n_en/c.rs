@@ -1,4 +1,6 @@
 pub const EN: &[(&str, &str)] = &[
+    ("некорректный адрес прокси: {}", "invalid proxy address: {}"),
+    ("файл {} не подходит для Minecraft {} / {} — установка отменена, иначе игра не запустится", "file {} does not fit Minecraft {} / {} — installation cancelled, otherwise the game will not start"),
     ("сервер не отдал часть файла: {}", "the server did not return a part of the file: {}"),
     ("часть файла получена не полностью: {}", "a part of the file was received incompletely: {}"),
     ("нет файла версии {}", "version file not found: {}"),

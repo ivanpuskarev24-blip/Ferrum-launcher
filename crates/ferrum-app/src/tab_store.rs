@@ -255,7 +255,11 @@ impl App {
         if !self.target_is_server() && self.store_kind == ProjectKind::Modpack {
             return ProjectKind::Modpack;
         }
-        self.store_dest().map(|d| d.kind).unwrap_or(ProjectKind::Mod)
+        match self.store_dest() {
+            Some(d) => d.kind,
+            None if self.store_target.is_none() => self.store_kind, // режим просмотра без сборки
+            None => ProjectKind::Mod,
+        }
     }
 
     fn store_query_for(&self, offset: u32) -> Option<SearchQuery> {
@@ -277,7 +281,29 @@ impl App {
                 categories_any,
             });
         }
-        let d = self.store_dest()?;
+        let Some(d) = self.store_dest() else {
+            // Просмотр без выбранной сборки: каталог целиком, фильтры (версия игры, загрузчик) — вручную.
+            if self.store_target.is_some() {
+                return None;
+            }
+            let kind = match self.store_kind {
+                ProjectKind::ResourcePack | ProjectKind::Shader => self.store_kind,
+                _ => ProjectKind::Mod,
+            };
+            return Some(SearchQuery {
+                text,
+                mc_version: manual_mc,
+                loader: if kind == ProjectKind::Mod { self.store_manual_loader } else { None },
+                kind,
+                offset,
+                limit: 20,
+                plugin_core: None,
+                server_only: false,
+                sort,
+                categories,
+                categories_any,
+            });
+        };
         let filter = self.store_filter;
         Some(SearchQuery {
             text,
@@ -407,6 +433,7 @@ impl App {
                 .find(|s| &s.id == id)
                 .map(|s| tf!("Сервер: {} ({} {})", s.name, s.core.info().name, s.mc_version))
                 .unwrap_or_default(),
+            None if self.store_browse_only || !self.instances.is_empty() || !self.servers.is_empty() => tr("Без сборки — просто просмотр").into(),
             None => tr("— нет сборок и серверов —").into(),
         }
     }
@@ -575,6 +602,7 @@ impl App {
                 ui.label(tr("Ставить в:"));
                 let before = self.store_target.clone();
                 egui::ComboBox::from_id_salt("store_target").selected_text(self.target_label()).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.store_target, None, tr("Без сборки — просто просмотр"));
                     for i in &self.instances {
                         ui.selectable_value(
                             &mut self.store_target,
@@ -591,6 +619,7 @@ impl App {
                     }
                 });
                 if before != self.store_target {
+                    self.store_browse_only = self.store_target.is_none();
                     self.clear_store_results();
                 }
             }
@@ -607,6 +636,8 @@ impl App {
                     ui.small(tf!("Показываются только {}, подходящие для этого сервера (Minecraft {}).", what, d.mc));
                 }
             }
+        } else if self.store_target.is_none() && kind != ProjectKind::Modpack {
+            ui.small(tr("Просмотр без сборки: показан весь каталог. Чтобы установить мод, выберите сборку или сервер выше."));
         } else if kind == ProjectKind::Mod {
             ui.small(tr("Список фильтруется по версии и загрузчику выбранной сборки. Обязательные зависимости ставятся автоматически."));
         } else {
@@ -616,7 +647,7 @@ impl App {
             ui.colored_label(theme::WARN, tr("Для CurseForge нужен бесплатный API-ключ (console.curseforge.com) — вставьте его в «Настройках»."));
         }
         let mut changed = false;
-        if kind != ProjectKind::Modpack {
+        if kind != ProjectKind::Modpack && self.store_target.is_some() {
             changed |= ui.checkbox(&mut self.store_filter, tr("Только подходящие выбранной цели (версия игры и загрузчик)")).changed();
         }
         let cats = self.store_categories.get(&(self.store_source, kind)).cloned().unwrap_or_default();
@@ -662,7 +693,7 @@ impl App {
             }
         });
         let loaderless = matches!(kind, ProjectKind::ResourcePack | ProjectKind::Shader);
-        if kind == ProjectKind::Modpack || (!self.store_filter && !self.target_is_server() && !loaderless) {
+        if kind == ProjectKind::Modpack || ((!self.store_filter || self.store_target.is_none()) && !self.target_is_server() && !loaderless) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Версия игры:"));
                 let mc_text = if self.store_manual_mc.is_empty() { tr("Любая").to_string() } else { self.store_manual_mc.clone() };
@@ -1013,24 +1044,5 @@ fn loader_summary(f: &StoreFile) -> String {
 
 /// Подходит ли файл цели установки (версия игры и загрузчик).
 fn file_matches(f: &StoreFile, d: &Dest) -> bool {
-    let mc_ok = !f.game_versions.iter().any(|g| g.starts_with(|c: char| c.is_ascii_digit())) || f.game_versions.iter().any(|g| g == &d.mc);
-    if !mc_ok {
-        return false;
-    }
-    if d.plugin_core.is_some() || d.loader == Loader::Vanilla {
-        return true;
-    }
-    let known = ["fabric", "quilt", "forge", "neoforge"];
-    let listed: Vec<String> = f
-        .loaders
-        .iter()
-        .chain(f.game_versions.iter())
-        .map(|s| s.to_lowercase())
-        .filter(|s| known.contains(&s.as_str()))
-        .collect();
-    if listed.is_empty() {
-        return true; // загрузчик не указан — не отбрасываем
-    }
-    let want = d.loader.modrinth_name().unwrap_or("");
-    listed.iter().any(|l| l == want || (d.loader == Loader::Quilt && l == "fabric"))
+    f.matches_target(&d.mc, d.loader, d.plugin_core.is_some())
 }

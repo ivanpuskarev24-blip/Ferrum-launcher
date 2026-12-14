@@ -155,16 +155,46 @@ fn tail(text: &str, lines: usize) -> String {
     v[start..].join("\n")
 }
 
-/// Собирает материалы для анализа из папки игры/сервера: свежий crash-report, хвост latest.log, hs_err_pid*.log.
-pub fn collect_inputs(game_dir: &Path, exit_code: Option<i32>) -> CrashInput {
+/// Собирает материалы для анализа из папки игры/сервера: свежий crash-report, хвост логов, hs_err_pid*.log
+/// и то, что игра вывела в консоль (`console`): ошибки запуска Java и загрузчика часто не попадают в latest.log.
+pub fn collect_inputs(game_dir: &Path, exit_code: Option<i32>, console: &str) -> CrashInput {
     let age = Duration::from_secs(30 * 60);
-    let log = std::fs::read_to_string(game_dir.join("logs").join("latest.log"))
-        .map(|s| tail(&s, 3000))
-        .unwrap_or_default();
+    let logs = game_dir.join("logs");
+    // старые Forge (1.7.10–1.12) пишут не в latest.log, а в fml-client-latest.log / ForgeModLoader-client-0.log
+    let mut log = String::new();
+    for p in [logs.join("latest.log"), logs.join("fml-client-latest.log"), logs.join("fml-server-latest.log"), game_dir.join("ForgeModLoader-client-0.log"), game_dir.join("ForgeModLoader-server-0.log")] {
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if !s.trim().is_empty() {
+                log = tail(&s, 3000);
+                break;
+            }
+        }
+    }
+    if !console.trim().is_empty() {
+        if !log.is_empty() {
+            log.push('\n');
+        }
+        log.push_str(&tail(console, 1500));
+    }
     let crash_report = newest_matching(&game_dir.join("crash-reports"), "crash-", ".txt", age)
         .and_then(|p| std::fs::read_to_string(p).ok());
     let hs_err = newest_matching(game_dir, "hs_err_pid", ".log", age)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|s| tail(&s, 400));
     CrashInput { log, crash_report, hs_err, exit_code }
+}
+
+#[cfg(test)]
+mod collect_tests {
+    use super::*;
+
+    #[test]
+    fn old_forge_log_and_console_are_collected() {
+        let dir = std::env::temp_dir().join(format!("ferrum-collect-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(dir.join("logs").join("fml-client-latest.log"), "FML: loading mods\nCaused by: X").unwrap();
+        let inp = collect_inputs(&dir, Some(1), "Error: Could not find or load main class foo");
+        assert!(inp.log.contains("FML: loading mods") && inp.log.contains("Could not find or load main class"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

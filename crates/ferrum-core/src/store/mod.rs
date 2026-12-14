@@ -202,6 +202,34 @@ pub fn best_file(files: &[StoreFile]) -> Option<&StoreFile> {
     files.iter().find(|f| f.release == 1).or_else(|| files.first())
 }
 
+impl StoreFile {
+    /// Подходит ли файл цели: версия игры и загрузчик. Если файл не указывает версии/загрузчики — считаем подходящим
+    /// (нельзя проверить), иначе строго: мод не под эту версию игры ломает запуск Minecraft.
+    pub fn matches_target(&self, mc: &str, loader: Loader, plugins: bool) -> bool {
+        let numeric = |g: &&String| g.starts_with(|c: char| c.is_ascii_digit());
+        let has_versions = self.game_versions.iter().any(|g| numeric(&g));
+        if has_versions && !self.game_versions.iter().any(|g| g == mc) {
+            return false;
+        }
+        if plugins || loader == Loader::Vanilla {
+            return true;
+        }
+        let known = ["fabric", "quilt", "forge", "neoforge"];
+        let listed: Vec<String> = self
+            .loaders
+            .iter()
+            .chain(self.game_versions.iter())
+            .map(|s| s.to_lowercase())
+            .filter(|s| known.contains(&s.as_str()))
+            .collect();
+        if listed.is_empty() {
+            return true;
+        }
+        let want = loader.modrinth_name().unwrap_or("");
+        listed.iter().any(|l| l == want || (loader == Loader::Quilt && l == "fabric"))
+    }
+}
+
 pub struct InstallCtx<'a> {
     pub mc_version: &'a str,
     pub loader: Loader,
@@ -339,10 +367,20 @@ impl Store {
             if !visited.insert(format!("{}:{project_id}", source.id())) || depth > 6 {
                 return Ok(());
             }
-            let files = match &forced {
+            let mut files = match &forced {
                 Some(_) => Vec::new(),
                 None => self.files_ex(source, project_id, Some(ctx.mc_version), Some(ctx.loader), ctx.plugin_core).await?,
             };
+            // Не доверяем фильтру API: файл не под эту версию игры/загрузчик не ставим (иначе Minecraft не запустится).
+            let (mc, ld, plugins) = (ctx.mc_version, ctx.loader, ctx.plugin_core.is_some() || ctx.kind != ProjectKind::Mod);
+            if ctx.kind == ProjectKind::Mod {
+                files.retain(|f| f.matches_target(mc, ld, plugins));
+            }
+            if let Some(f) = &forced {
+                if ctx.kind == ProjectKind::Mod && !f.matches_target(mc, ld, plugins) {
+                    bail!("{}", crate::tf!("файл {} не подходит для Minecraft {} / {} — установка отменена, иначе игра не запустится", f.file_name, mc, ld.label()));
+                }
+            }
             let best = match &forced {
                 Some(f) => f,
                 None => best_file(&files).ok_or_else(|| {
@@ -485,5 +523,17 @@ mod tests {
         let v = vec![f(3, "alpha"), f(2, "beta")];
         assert_eq!(best_file(&v).unwrap().file_name, "alpha");
         assert!(best_file(&[]).is_none());
+    }
+
+    #[test]
+    fn matches_target_is_strict_about_version_and_loader() {
+        let mut f = StoreFile { source: Source::Modrinth, project_id: "p".into(), file_id: "f".into(), version_name: "v".into(), file_name: "a.jar".into(), url: None, sha1: None, size: 1, game_versions: vec!["1.20.1".into()], loaders: vec!["fabric".into()], release: 1, client_side: None, server_side: None, required_deps: vec![] };
+        assert!(f.matches_target("1.20.1", Loader::Fabric, false));
+        assert!(f.matches_target("1.20.1", Loader::Quilt, false)); // Quilt запускает Fabric-моды
+        assert!(!f.matches_target("1.7.10", Loader::Fabric, false)); // другая версия игры
+        assert!(!f.matches_target("1.20.1", Loader::Forge, false)); // другой загрузчик
+        f.game_versions.clear();
+        f.loaders.clear();
+        assert!(f.matches_target("1.7.10", Loader::Forge, false)); // ничего не указано — не можем проверить
     }
 }

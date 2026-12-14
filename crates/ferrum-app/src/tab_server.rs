@@ -339,6 +339,8 @@ impl App {
         let (what, folder) = if info.supports_plugins { (tr("Плагины"), "plugins") } else { (tr("Моды"), "mods") };
         let dir = server::data_dir(&self.core.paths, &entry.id).join(folder);
         let mut toggles: Vec<(String, bool)> = Vec::new();
+        let mut delete_ask: Option<Option<String>> = None;
+        let mut delete_do: Option<String> = None;
         egui::CollapsingHeader::new(tf!("{} сервера ({})", what, self.srv_content.len())).id_salt("srv_content").show(ui, |ui| {
             self.ui_updates(ui, &format!("s:{}", entry.id));
             ui.separator();
@@ -360,7 +362,7 @@ impl App {
                 ui.weak(tf!("Пока пусто. Добавьте {} через магазин или синхронизацию.", what.to_lowercase()));
             }
             egui::ScrollArea::vertical().id_salt("srv_content_scroll").max_height(240.0).show(ui, |ui| {
-                egui::Grid::new("srv_content_grid").striped(true).num_columns(4).show(ui, |ui| {
+                egui::Grid::new("srv_content_grid").striped(true).num_columns(5).show(ui, |ui| {
                     for r in &self.srv_content {
                         let mut en = r.enabled;
                         if ui.checkbox(&mut en, "").changed() {
@@ -379,12 +381,41 @@ impl App {
                         } else {
                             ui.label("");
                         }
+                        if self.del_confirm.as_deref() == Some(r.file_name.as_str()) {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(theme::BAD, tr("Удалить?"));
+                                if ui.button(tr("Да")).clicked() {
+                                    delete_do = Some(r.file_name.clone());
+                                }
+                                if ui.button(tr("Нет")).clicked() {
+                                    delete_ask = Some(None);
+                                }
+                            });
+                        } else if ui.button("🗑").on_hover_text(tr("Удалить с сервера")).clicked() {
+                            delete_ask = Some(Some(r.file_name.clone()));
+                        }
                         ui.end_row();
                     }
                 });
             });
             ui.small(tr("Выключенный на сервере файл не включается обратно при синхронизации со сборкой."));
         });
+        if let Some(a) = delete_ask {
+            self.del_confirm = a;
+        }
+        if let Some(file) = delete_do {
+            self.del_confirm = None;
+            if self.server_running.as_deref() == Some(entry.id.as_str()) {
+                self.status = tr("Остановите сервер перед удалением");
+            } else {
+                let manifest = server::server_dir(&self.core.paths, &entry.id).join("ferrum-mods.json");
+                match ferrum_core::mods::scan::remove_mod(&dir, &manifest, &file) {
+                    Ok(()) => self.status = tf!("Удалено: {}", file.trim_end_matches(".disabled")),
+                    Err(e) => self.status = format!("{file}: {e:#}"),
+                }
+                self.srv_content_for = None;
+            }
+        }
         for (file, enabled) in toggles {
             if self.server_running.as_deref() == Some(entry.id.as_str()) {
                 self.status = tr("Остановите сервер перед включением/выключением");

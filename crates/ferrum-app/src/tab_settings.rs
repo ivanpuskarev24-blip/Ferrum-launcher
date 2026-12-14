@@ -134,6 +134,28 @@ impl App {
                 None => {}
             }
         });
+        ui.separator();
+        ui.label(tr("Сеть и скорость загрузки"));
+        ui.horizontal(|ui| {
+            ui.label(tr("Прокси:"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.proxy_url).hint_text("socks5://127.0.0.1:1080 / http://host:port").desired_width(380.0));
+        });
+        ui.small(tr("Прокси применяется ко всем загрузкам лаунчера после перезапуска. Пусто — без прокси."));
+        ui.horizontal(|ui| {
+            ui.label(tr("Зеркало BMCLAPI (Mojang, Forge, Fabric):"));
+            egui::ComboBox::from_id_salt("mirror_mode")
+                .selected_text(match self.cfg_draft.mirror_mode.as_str() {
+                    "off" => tr("выключено"),
+                    "prefer" => tr("сначала зеркало"),
+                    _ => tr("если основной сервер не отвечает"),
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.cfg_draft.mirror_mode, "off".to_string(), tr("выключено"));
+                    ui.selectable_value(&mut self.cfg_draft.mirror_mode, "fallback".to_string(), tr("если основной сервер не отвечает"));
+                    ui.selectable_value(&mut self.cfg_draft.mirror_mode, "prefer".to_string(), tr("сначала зеркало"));
+                });
+        });
+        ui.small(tr("Зеркало в Китае может быть быстрее, если основные серверы Mojang медленные. Моды с Modrinth и CurseForge зеркалом не скачиваются."));
         ui.checkbox(&mut self.cfg_draft.server_autorestart, tr("Перезапускать сервер после падения (не больше 3 раз за 10 минут)"));
         ui.checkbox(&mut self.cfg_draft.auto_backup, tr("Делать резервную копию миров перед запуском игры и сервера (если миры менялись)"));
         if self.cfg_draft.auto_backup {
@@ -149,6 +171,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button(tr("Сохранить")).clicked() {
                 self.core.config = self.cfg_draft.clone();
+                ferrum_core::http::set_mirror_mode(&self.cfg_draft.mirror_mode);
                 self.clear_store_results();
                 match self.core.config.save(&self.core.paths) {
                     Ok(()) => self.status = tr("Настройки сохранены"),

@@ -53,7 +53,9 @@ pub fn recommend_memory_mb(enabled_mods: usize, loader: crate::loaders::Loader, 
 impl Core {
     pub fn new(paths: Paths, config: Config) -> Result<Core> {
         paths.ensure_dirs()?;
-        Ok(Core { paths, http: http::build_client()?, config })
+        http::set_mirror_mode(&config.mirror_mode);
+        let client = http::build_client_with(&config.proxy_url).or_else(|_| http::build_client())?;
+        Ok(Core { paths, http: client, config })
     }
 
     pub fn store(&self) -> Store {
@@ -299,7 +301,7 @@ impl Core {
 
     // ---------------- краш-доктор ----------------
 
-    pub fn analyze_client_crash(&self, inst: &Instance, exit_code: Option<i32>) -> RepairPlan {
+    pub fn analyze_client_crash(&self, inst: &Instance, exit_code: Option<i32>, console: &str) -> RepairPlan {
         let game_dir = instance::game_dir(&self.paths, &inst.id);
         let ctx = CrashContext {
             side: GameSide::Client,
@@ -311,10 +313,10 @@ impl Core {
             max_memory_mb: max_memory_mb(),
             mods: scan::scan_dir(&game_dir.join("mods")),
         };
-        crash::analyze(&ctx, &crash::collect_inputs(&game_dir, exit_code))
+        crash::analyze(&ctx, &crash::collect_inputs(&game_dir, exit_code, console))
     }
 
-    pub fn analyze_server_crash(&self, entry: &ServerEntry, exit_code: Option<i32>) -> RepairPlan {
+    pub fn analyze_server_crash(&self, entry: &ServerEntry, exit_code: Option<i32>, console: &str) -> RepairPlan {
         let dir = server::data_dir(&self.paths, &entry.id);
         let ctx = CrashContext {
             side: GameSide::Server,
@@ -326,7 +328,7 @@ impl Core {
             max_memory_mb: max_memory_mb(),
             mods: scan::scan_dir(&dir.join("mods")),
         };
-        crash::analyze(&ctx, &crash::collect_inputs(&dir, exit_code))
+        crash::analyze(&ctx, &crash::collect_inputs(&dir, exit_code, console))
     }
 
     async fn finish_repair(
@@ -478,7 +480,7 @@ mod tests {
         .unwrap();
 
         inst.memory_mb = Some(1024); // меньше любого лимита, чтобы тест не зависел от памяти машины
-        let plan = c.analyze_client_crash(&inst, Some(1));
+        let plan = c.analyze_client_crash(&inst, Some(1), "");
         assert!(plan.findings.iter().any(|f| f.id == "oom" && f.confidence == Confidence::High));
         let actions = plan.auto_actions();
         assert!(!actions.is_empty());

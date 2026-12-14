@@ -13,6 +13,9 @@ enum ModAction {
     Toggle(String, bool),
     Override(String, Option<Side>),
     Update(String),
+    Delete(String),
+    AskDelete(String),
+    CancelDelete,
 }
 
 impl App {
@@ -350,7 +353,7 @@ impl App {
         let mut actions: Vec<ModAction> = Vec::new();
         let upd: Vec<ferrum_core::store::updates::UpdateItem> = self.updates.get(&format!("i:{}", inst.id)).map(|s| s.items.clone()).unwrap_or_default();
         egui::ScrollArea::vertical().id_salt("mods_scroll").max_height(320.0).show(ui, |ui| {
-            egui::Grid::new("mods_grid").striped(true).num_columns(6).show(ui, |ui| {
+            egui::Grid::new("mods_grid").striped(true).num_columns(7).show(ui, |ui| {
                 for m in &self.mods {
                     let mut en = m.enabled;
                     if ui.checkbox(&mut en, "").changed() {
@@ -391,6 +394,19 @@ impl App {
                             ui.label("");
                         }
                     }
+                    if self.del_confirm.as_deref() == Some(m.file_name.as_str()) {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(theme::BAD, tr("Удалить?"));
+                            if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Да"))).clicked() {
+                                actions.push(ModAction::Delete(m.file_name.clone()));
+                            }
+                            if ui.button(tr("Нет")).clicked() {
+                                actions.push(ModAction::CancelDelete);
+                            }
+                        });
+                    } else if ui.button("🗑").on_hover_text(tr("Удалить мод из сборки")).clicked() {
+                        actions.push(ModAction::AskDelete(m.file_name.clone()));
+                    }
                     ui.end_row();
                 }
             });
@@ -408,6 +424,20 @@ impl App {
                     let p = instance::mods_dir(&self.core.paths, &inst.id).join(&file);
                     if let Err(e) = scan::set_enabled(&p, enabled) {
                         self.status = format!("{file}: {e:#}");
+                    }
+                }
+                ModAction::AskDelete(file) => self.del_confirm = Some(file),
+                ModAction::CancelDelete => self.del_confirm = None,
+                ModAction::Delete(file) => {
+                    self.del_confirm = None;
+                    let dir = instance::mods_dir(&self.core.paths, &inst.id);
+                    let manifest = instance::mods_manifest_path(&self.core.paths, &inst.id);
+                    match scan::remove_mod(&dir, &manifest, &file) {
+                        Ok(()) => {
+                            inst.mod_overrides.remove(file.trim_end_matches(".disabled"));
+                            self.status = tf!("Удалён мод: {}", file.trim_end_matches(".disabled"));
+                        }
+                        Err(e) => self.status = format!("{file}: {e:#}"),
                     }
                 }
                 ModAction::Override(file, side) => {

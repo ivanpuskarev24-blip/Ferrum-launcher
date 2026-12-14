@@ -13,13 +13,75 @@ use tokio::task::JoinSet;
 pub const USER_AGENT: &str = concat!("FerrumLauncher/", env!("CARGO_PKG_VERSION"));
 
 pub fn build_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    build_client_with("")
+}
+
+/// Клиент с необязательным прокси (`http://`, `https://`, `socks5://`).
+pub fn build_client_with(proxy: &str) -> Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(32)
-        .tcp_keepalive(Duration::from_secs(30))
-        .build()?)
+        .tcp_keepalive(Duration::from_secs(30));
+    let proxy = proxy.trim();
+    if !proxy.is_empty() {
+        b = b.proxy(reqwest::Proxy::all(proxy).with_context(|| crate::tf!("некорректный адрес прокси: {}", proxy))?);
+    }
+    Ok(b.build()?)
+}
+
+// ---------- зеркало BMCLAPI ----------
+
+static MIRROR_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// "off" — только официальные серверы; "fallback" — зеркало после официального; "prefer" — зеркало первым.
+pub fn set_mirror_mode(mode: &str) {
+    let v = match mode.trim() {
+        "off" => 0,
+        "prefer" => 2,
+        _ => 1,
+    };
+    MIRROR_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+const BMCL: &str = "https://bmclapi2.bangbang93.com";
+
+/// Адрес на зеркале BMCLAPI для известных хостов Mojang, Forge и Fabric; для остальных `None`.
+pub fn mirror_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, String::new()));
+    let prefix = match host {
+        "launchermeta.mojang.com" | "piston-meta.mojang.com" | "launcher.mojang.com" | "piston-data.mojang.com" => "",
+        "resources.download.minecraft.net" => "/assets",
+        "libraries.minecraft.net" | "maven.minecraftforge.net" | "maven.fabricmc.net" => "/maven",
+        "meta.fabricmc.net" => "/fabric-meta",
+        _ => return None,
+    };
+    Some(format!("{BMCL}{prefix}{path}"))
+}
+
+/// Список адресов для одного файла с учётом режима зеркала (без повторов).
+pub fn expand_urls(urls: &[String]) -> Vec<String> {
+    let mode = MIRROR_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == 0 {
+        return urls.to_vec();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for u in urls {
+        let m = mirror_url(u);
+        let order: Vec<String> = match (mode, m) {
+            (2, Some(m)) => vec![m, u.clone()],
+            (_, Some(m)) => vec![u.clone(), m],
+            (_, None) => vec![u.clone()],
+        };
+        for x in order {
+            if !out.contains(&x) {
+                out.push(x);
+            }
+        }
+    }
+    out
 }
 
 /// Узнаёт IPv4-адреса хоста через DNS-over-HTTPS (в обход системного DNS, который у части провайдеров
@@ -78,6 +140,17 @@ pub async fn client_with_doh(host: &str) -> Result<reqwest::Client> {
 
 /// GET с повтором при перегрузке API (429/503/502): ждёт `Retry-After` (но не дольше 20 с) или нарастающую паузу.
 async fn get_with_retry(c: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
+    let mut last: Option<anyhow::Error> = None;
+    for u in expand_urls(&[url.to_string()]) {
+        match get_with_retry_one(c, &u).await {
+            Ok(r) => return Ok(r),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("GET {url}")))
+}
+
+async fn get_with_retry_one(c: &reqwest::Client, url: &str) -> Result<reqwest::Response> {
     let mut attempt = 0u64;
     loop {
         let resp = c.get(url).send().await.with_context(|| format!("GET {url}"))?;
@@ -287,7 +360,7 @@ pub struct DownloadJob {
 
 pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Option<&SharedProgress>) -> Result<()> {
     let mut last: Option<anyhow::Error> = None;
-    for url in &job.urls {
+    for url in &expand_urls(&job.urls) {
         match download_file(c, url, &job.dest, job.sha1.as_deref(), progress).await {
             Ok(()) => return Ok(()),
             Err(e) => last = Some(e),
@@ -391,5 +464,36 @@ mod range_tests {
         assert_eq!(std::fs::read(&dest).unwrap(), data);
         assert!(ranged.load(std::sync::atomic::Ordering::Relaxed) >= 4, "ожидали несколько параллельных кусков");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::*;
+
+    #[test]
+    fn mirror_mapping_and_ordering() {
+        assert_eq!(mirror_url("https://libraries.minecraft.net/a/b.jar").unwrap(), "https://bmclapi2.bangbang93.com/maven/a/b.jar");
+        assert_eq!(mirror_url("https://resources.download.minecraft.net/ab/abc").unwrap(), "https://bmclapi2.bangbang93.com/assets/ab/abc");
+        assert_eq!(mirror_url("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json").unwrap(), "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json");
+        assert_eq!(mirror_url("https://meta.fabricmc.net/v2/versions/loader").unwrap(), "https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/loader");
+        assert!(mirror_url("https://cdn.modrinth.com/data/x/y.jar").is_none());
+        let u = vec!["https://libraries.minecraft.net/x.jar".to_string()];
+        set_mirror_mode("fallback");
+        assert_eq!(expand_urls(&u)[0], u[0]);
+        assert_eq!(expand_urls(&u).len(), 2);
+        set_mirror_mode("prefer");
+        assert!(expand_urls(&u)[0].starts_with("https://bmclapi2"));
+        set_mirror_mode("off");
+        assert_eq!(expand_urls(&u), u);
+        set_mirror_mode("fallback");
+    }
+
+    #[test]
+    fn proxy_validation() {
+        assert!(build_client_with("").is_ok());
+        assert!(build_client_with("socks5://127.0.0.1:1080").is_ok());
+        assert!(build_client_with("http://127.0.0.1:8080").is_ok());
+        assert!(build_client_with("не адрес").is_err());
     }
 }

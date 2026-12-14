@@ -1,5 +1,6 @@
 //! Английские строки группы A: краш-доктор, моды, импорт сборок.
 pub const EN: &[(&str, &str)] = &[
+    ("недопустимое имя файла: {}", "invalid file name: {}"),
     ("Нужна Java {} или новее", "Java {} or newer is required"),
     ("Игра или мод скомпилированы под Java {}, а запущено на более старой.", "The game or a mod was compiled for Java {}, but it is running on an older one."),
     ("Эта сборка не работает на такой новой Java — нужна Java {}", "This pack does not work on such a new Java — Java {} is required"),

@@ -199,6 +199,10 @@ pub struct App {
     pub store_query: String,
     pub store_source: Source,
     pub store_target: Option<StoreTarget>,
+    /// Магазин открыт без привязки к сборке/серверу (только просмотр).
+    pub store_browse_only: bool,
+    /// Файл мода, для которого ждём подтверждения удаления.
+    pub del_confirm: Option<String>,
     pub store_results: Vec<StoreProject>,
     pub store_total: u64,
     pub store_loading: bool,
@@ -437,6 +441,8 @@ impl App {
             store_query: String::new(),
             store_source: Source::Modrinth,
             store_target: None,
+            store_browse_only: false,
+            del_confirm: None,
             store_results: vec![],
             store_total: 0,
             store_loading: false,
@@ -584,7 +590,7 @@ impl App {
             Some(StoreTarget::Server(id)) => self.servers.iter().any(|s| &s.id == id),
             None => false,
         };
-        if !valid {
+        if !valid && !self.store_browse_only {
             self.store_target = self
                 .instances
                 .first()
@@ -989,8 +995,9 @@ impl App {
                 if code != Some(0) {
                     if let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() {
                         let (core, n) = (self.core.clone(), self.notifier());
+                        let console = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
                         self.rt.spawn_blocking(move || {
-                            let plan = core.analyze_client_crash(&inst, code);
+                            let plan = core.analyze_client_crash(&inst, code, &console);
                             n.send(Msg::Plan { target: Target::Instance(inst.id.clone()), plan });
                         });
                     }
@@ -1122,8 +1129,9 @@ impl App {
                     self.schedule_server_restart(&id);
                     if let Some(entry) = self.servers.iter().find(|s| s.id == id).cloned() {
                         let (core, n) = (self.core.clone(), self.notifier());
+                        let console = self.server_log.iter().cloned().collect::<Vec<_>>().join("\n");
                         self.rt.spawn_blocking(move || {
-                            let plan = core.analyze_server_crash(&entry, code);
+                            let plan = core.analyze_server_crash(&entry, code, &console);
                             n.send(Msg::Plan { target: Target::Server(entry.id.clone()), plan });
                         });
                     }
