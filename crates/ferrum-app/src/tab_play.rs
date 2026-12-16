@@ -333,10 +333,12 @@ impl App {
         self.mods_table(ui, &inst);
         ui.add_space(6.0);
         egui::CollapsingHeader::new(tr("Лог игры")).default_open(self.game_running.is_some()).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("game_log").max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
-                for l in self.game_log.iter().rev().take(400).collect::<Vec<_>>().into_iter().rev() {
-                    ui.monospace(l);
-                }
+            let text = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
+            log_buttons(ui, &text, &self.core.paths.root, "game-log.txt", &mut self.status);
+            egui::ScrollArea::vertical().id_salt("game_log").max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                // Только для чтения, но текст можно выделять и копировать.
+                let mut view: &str = &text;
+                ui.add(egui::TextEdit::multiline(&mut view).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10));
             });
         });
     }
@@ -456,4 +458,22 @@ impl App {
         self.save_instance(inst);
         self.mods_for = None;
     }
+}
+
+/// Кнопки «Копировать всё» и «Сохранить в файл» для логов (на телефоне и при долгом логе выделять мышью неудобно).
+pub fn log_buttons(ui: &mut egui::Ui, text: &str, root: &std::path::Path, file: &str, status: &mut String) {
+    ui.horizontal(|ui| {
+        if ui.button(tr("Копировать всё")).clicked() {
+            ui.ctx().copy_text(text.to_string());
+            *status = tr("Лог скопирован в буфер обмена").to_string();
+        }
+        if ui.button(tr("Сохранить в файл")).clicked() {
+            let path = root.join(file);
+            *status = match std::fs::write(&path, text) {
+                Ok(()) => tf!("Лог сохранён: {}", path.display()),
+                Err(e) => tf!("Не удалось сохранить лог: {}", e),
+            };
+        }
+        ui.weak(tf!("строк: {}", text.lines().count()));
+    });
 }

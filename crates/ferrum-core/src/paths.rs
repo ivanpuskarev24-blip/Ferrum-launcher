@@ -20,7 +20,17 @@ impl Paths {
             }
         }
         match ProjectDirs::from("dev", "Ferrum", "Ferrum") {
-            Some(d) => Self::at(d.data_dir()),
+            Some(d) => {
+                let legacy = d.data_dir().to_path_buf();
+                // На Windows ProjectDirs даёт Ferrum\Ferrum\data — слишком глубоко. Новым установкам — просто Ferrum;
+                // уже существующую папку не трогаем, чтобы не потерять сборки.
+                if cfg!(windows) && !legacy.exists() {
+                    if let Some(short) = legacy.parent().and_then(|p| p.parent()) {
+                        return Self::at(short);
+                    }
+                }
+                Self::at(legacy)
+            }
             None => Self::at(".ferrum"),
         }
     }
