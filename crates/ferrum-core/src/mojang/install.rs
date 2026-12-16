@@ -265,7 +265,13 @@ pub async fn prepare(
             size: d.size.unwrap_or(0),
         });
     }
-    classpath.push(client_jar.clone());
+    // Forge/NeoForge 1.17+ стартуют через BootstrapLauncher: он превращает каждый jar из -cp в модуль, и ванильный
+    // клиент (`1.20.1.jar`) конфликтует с модулем minecraft из libraries («Module minecraft contains package …»).
+    // Официальный лаунчер прячет его по имени из -DignoreList, мы просто не кладём его в classpath.
+    let bootstrap = json.main_class.as_deref().map(|m| m.contains("bootstraplauncher")).unwrap_or(false);
+    if !bootstrap {
+        classpath.push(client_jar.clone());
+    }
 
     // Ассеты
     let ai = json.asset_index.clone().ok_or_else(|| anyhow!("{}", crate::tf!("у версии {} нет assetIndex", id)))?;
