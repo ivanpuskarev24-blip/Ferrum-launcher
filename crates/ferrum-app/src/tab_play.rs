@@ -103,6 +103,9 @@ impl App {
         let summary = tf!("«{}»: файлов обработано {}, настроек скопировано {}.", r.instance.name, r.installed, r.overrides);
         let manual = r.manual.clone();
         let notes = r.notes.clone();
+        let manual_files = r.manual_files.clone();
+        let game_dir = ferrum_core::instance::game_dir(&self.core.paths, &r.instance.id);
+        let mut adopt = false;
         let mut open = true;
         egui::Window::new(tr("Сборка импортирована")).open(&mut open).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).default_width(520.0).show(ctx, |ui| {
             ui.label(summary);
@@ -122,7 +125,28 @@ impl App {
                     }
                 });
             }
+            if !manual_files.is_empty() {
+                ui.separator();
+                ui.label(tr("Скачайте файлы по ссылкам в папку «Загрузки» и нажмите кнопку — лаунчер сам положит их в сборку."));
+                for (rel, url) in &manual_files {
+                    ui.hyperlink_to(rel.rsplit('/').next().unwrap_or(rel), url);
+                }
+                if ui.button(tr("Подобрать скачанные из «Загрузок»")).clicked() {
+                    adopt = true;
+                }
+            }
         });
+        if adopt {
+            let (found, missing) = ferrum_core::modpack::adopt_manual_files(&game_dir, &manual_files);
+            self.status = tf!("Из «Загрузок» добавлено файлов: {}, не найдено: {}", found.len(), missing.len());
+            if let Some(r) = &mut self.pack_report {
+                r.manual_files.retain(|(rel, _)| missing.iter().any(|m| rel.ends_with(m.as_str())));
+                r.manual.retain(|m| !found.iter().any(|f| m.starts_with(f.as_str())));
+                if !found.is_empty() {
+                    r.notes.push(tf!("Добавлено вручную скачанных файлов: {}", found.len()));
+                }
+            }
+        }
         if !open {
             self.pack_report = None;
         }

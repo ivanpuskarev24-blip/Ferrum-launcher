@@ -51,6 +51,8 @@ pub struct ImportReport {
     pub overrides: usize,
     /// Что не удалось поставить автоматически (ссылки/пояснения).
     pub manual: Vec<String>,
+    /// Файлы, которые автор запретил ставить из лаунчеров: (путь внутри игры, страница для ручной загрузки).
+    pub manual_files: Vec<(String, String)>,
     /// Что лаунчер сделал сам (для экрана результата).
     pub notes: Vec<String>,
 }
@@ -297,7 +299,7 @@ fn record(source: &str, project: String, file_id: String, title: &str, f: &PackF
     }
 }
 
-async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<String>) -> Result<Vec<PackFile>> {
+async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<String>, manual_files: &mut Vec<(String, String)>) -> Result<Vec<PackFile>> {
     let key = core.config.curseforge_key();
     if key.is_empty() {
         bail!("{}", tr("для сборок CurseForge нужен API-ключ (получите на console.curseforge.com и вставьте в «Настройках»)"));
@@ -337,6 +339,8 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
         };
         let Some(url) = url else {
             manual.push(tf!("{} — автор запретил установку из лаунчеров, скачайте вручную: https://www.curseforge.com/projects/{}", info.file_name, pid));
+            let folder = if info.file_name.to_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
+            manual_files.push((format!("{folder}/{}", info.file_name), format!("https://www.curseforge.com/projects/{pid}")));
             continue;
         };
         let folder = if info.file_name.to_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
@@ -369,11 +373,12 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
 
     let game_dir = instance::game_dir(&core.paths, &inst.id);
     let mut manual: Vec<String> = Vec::new();
+    let mut manual_files: Vec<(String, String)> = Vec::new();
     let files = match spec.format {
         PackFormat::Modrinth => spec.files.clone(),
         PackFormat::CurseForge => {
             p.set_label(&tr("Запрос данных файлов CurseForge"));
-            resolve_cf_files(core, &spec.files, &mut manual).await?
+            resolve_cf_files(core, &spec.files, &mut manual, &mut manual_files).await?
         }
     };
     let mut jobs: Vec<DownloadJob> = Vec::new();
@@ -413,7 +418,7 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
     p.set_label(&tr("Копирование настроек и конфигов сборки"));
     let (a, prefixes, gd) = (archive.to_path_buf(), spec.overrides.clone(), game_dir.clone());
     let overrides = tokio::task::spawn_blocking(move || extract_overrides(&a, &prefixes, &gd)).await??;
-    Ok(ImportReport { instance: inst, installed, overrides, manual, notes: vec![] })
+    Ok(ImportReport { instance: inst, installed, overrides, manual, manual_files, notes: vec![] })
 }
 
 /// Скачивает файл сборки из магазина (последнюю версию) и импортирует.
@@ -555,5 +560,48 @@ mod tests {
         std::fs::write(&notpack, make_jar(&[("readme.txt", b"hi")])).unwrap();
         assert!(inspect(&notpack).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Подбирает вручную скачанные файлы из папки «Загрузки» и кладёт их в сборку.
+/// Возвращает (найдено и скопировано, всё ещё не найдено).
+pub fn adopt_manual_files(game_dir: &Path, files: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+    let downloads = directories::UserDirs::new().and_then(|d| d.download_dir().map(|p| p.to_path_buf()));
+    adopt_from(game_dir, files, downloads.as_deref())
+}
+
+fn adopt_from(game_dir: &Path, files: &[(String, String)], downloads: Option<&Path>) -> (Vec<String>, Vec<String>) {
+    let (mut found, mut missing) = (Vec::new(), Vec::new());
+    for (rel, _) in files {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let src = downloads.map(|d| d.join(name)).filter(|p| p.is_file());
+        let ok = match (&src, safe_rel(rel)) {
+            (Some(src), Some(rel_path)) => {
+                let dest = game_dir.join(rel_path);
+                dest.parent().map(|p| std::fs::create_dir_all(p).is_ok()).unwrap_or(false) && std::fs::copy(src, &dest).is_ok()
+            }
+            _ => false,
+        };
+        if ok { found.push(name.to_string()) } else { missing.push(name.to_string()) }
+    }
+    (found, missing)
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    use super::*;
+
+    #[test]
+    fn adopts_files_from_downloads() {
+        let base = std::env::temp_dir().join(format!("ferrum-adopt-{}", std::process::id()));
+        let (dl, gd) = (base.join("dl"), base.join("gd"));
+        std::fs::create_dir_all(&dl).unwrap();
+        std::fs::write(dl.join("a.jar"), b"x").unwrap();
+        let files = vec![("mods/a.jar".to_string(), "u".to_string()), ("mods/b.jar".to_string(), "u".to_string())];
+        let (found, missing) = adopt_from(&gd, &files, Some(&dl));
+        assert_eq!(found, vec!["a.jar"]);
+        assert_eq!(missing, vec!["b.jar"]);
+        assert!(gd.join("mods/a.jar").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

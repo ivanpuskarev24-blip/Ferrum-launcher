@@ -756,7 +756,7 @@ async fn install_inner(core: &Core, plan: &CustomPlan, choice: &InstallChoice, p
             notes.push(tf!("{} (дубликат, можно включить обратно в списке модов)", d));
         }
     }
-    Ok(ImportReport { instance: inst, installed: copied, overrides: 0, manual: warnings, notes })
+    Ok(ImportReport { instance: inst, installed: copied, overrides: 0, manual: warnings, manual_files: Vec::new(), notes })
 }
 
 /// Ставит серверную сборку как локальный сервер: ядро — лаунчером, файлы (моды, конфиги, мир) — из сборки.
