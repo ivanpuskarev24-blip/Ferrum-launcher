@@ -59,7 +59,7 @@ impl Core {
     }
 
     pub fn store(&self) -> Store {
-        Store::new(self.http.clone(), &self.config.curseforge_api_key)
+        Store::new(self.http.clone(), &self.config.curseforge_key())
     }
 
     /// Версии Minecraft для выбора (снапшоты — по настройке). Без сети берётся кэш.

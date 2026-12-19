@@ -22,6 +22,8 @@ pub const EN_DICT: &[(&str, &str)] = &[
     ("Короткий код (если у друга длинный не вставляется):", "Short code (if your friend can't paste the long one):"),
     ("Копировать короткий", "Copy short"),
     ("Копировать всё", "Copy all"),
+    ("Свой ключ Gemini (необязательно)", "Your own Gemini key (optional)"),
+    ("пусто = встроенный ключ", "empty = built-in key"),
     ("Сохранить в файл", "Save to file"),
     ("Лог скопирован в буфер обмена", "Log copied to clipboard"),
     ("Лог сохранён: {}", "Log saved: {}"),

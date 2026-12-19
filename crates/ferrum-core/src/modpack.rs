@@ -298,7 +298,7 @@ fn record(source: &str, project: String, file_id: String, title: &str, f: &PackF
 }
 
 async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<String>) -> Result<Vec<PackFile>> {
-    let key = core.config.curseforge_api_key.trim().to_string();
+    let key = core.config.curseforge_key();
     if key.is_empty() {
         bail!("{}", tr("для сборок CurseForge нужен API-ключ (получите на console.curseforge.com и вставьте в «Настройках»)"));
     }
@@ -438,7 +438,7 @@ pub async fn install_from_store_version(
     };
     let url = match &best.url {
         Some(u) => u.clone(),
-        None => curseforge::download_url(&core.http, &core.config.curseforge_api_key, project_id, &best.file_id)
+        None => curseforge::download_url(&core.http, &core.config.curseforge_key(), project_id, &best.file_id)
             .await
             .ok()
             .flatten()

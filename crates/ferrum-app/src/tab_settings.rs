@@ -94,12 +94,8 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.java_path).hint_text(tr("пусто = подобрать/скачать автоматически")).desired_width(380.0));
             ui.end_row();
 
-            ui.label(tr("API-ключ CurseForge"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.curseforge_api_key).password(true).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Ключ Gemini API (перевод описаний)"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text("aistudio.google.com").desired_width(380.0));
+            ui.label(tr("Свой ключ Gemini (необязательно)"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text(tr("пусто = встроенный ключ")).desired_width(380.0));
             ui.end_row();
 
             ui.label(tr("Модель Gemini"));
@@ -115,10 +111,10 @@ impl App {
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            let can = self.busy == 0 && !self.cfg_draft.curseforge_api_key.trim().is_empty();
+            let can = self.busy == 0 && !self.core.config.curseforge_key().is_empty();
             if ui.add_enabled(can, egui::Button::new(tr("Проверить ключ CurseForge"))).clicked() {
                 self.begin(tr("Проверка ключа CurseForge"));
-                let (http, key, n) = (self.core.http.clone(), self.cfg_draft.curseforge_api_key.clone(), self.notifier());
+                let (http, key, n) = (self.core.http.clone(), self.core.config.curseforge_key(), self.notifier());
                 self.rt.spawn(async move {
                     let res = ferrum_core::store::curseforge::check_key(&http, &key).await.map_err(|e| format!("{e:#}"));
                     n.send(Msg::KeyChecked(res));

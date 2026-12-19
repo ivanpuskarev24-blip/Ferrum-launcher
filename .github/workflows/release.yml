@@ -20,6 +20,9 @@ jobs:
         # GitHub-репозиторий для автообновления вшивается при сборке
         env:
           FERRUM_GITHUB_REPO: ${{ github.repository }}
+          # Ключи вшиваются из секретов репозитория (Settings → Secrets → Actions), в коде их нет
+          FERRUM_CURSEFORGE_KEY: ${{ secrets.FERRUM_CURSEFORGE_KEY }}
+          FERRUM_GEMINI_KEY: ${{ secrets.FERRUM_GEMINI_KEY }}
           # Версия exe = тег релиза (иначе после автообновления лаунчер считает себя старым)
           FERRUM_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
         run: cargo build --release -p ferrum-launcher

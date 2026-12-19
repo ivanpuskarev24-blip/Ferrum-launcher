@@ -643,7 +643,7 @@ impl App {
         } else {
             ui.small(tr("Сборка устанавливается как новая сборка: игра, загрузчик, моды и конфиги."));
         }
-        if self.store_source == Source::CurseForge && self.core.config.curseforge_api_key.trim().is_empty() {
+        if self.store_source == Source::CurseForge && self.core.config.curseforge_key().is_empty() {
             ui.colored_label(theme::WARN, tr("Для CurseForge нужен бесплатный API-ключ (console.curseforge.com) — вставьте его в «Настройках»."));
         }
         let mut changed = false;
@@ -805,7 +805,7 @@ impl App {
         let icon = d.project.icon_url.clone().and_then(|u| self.store_icon(&u));
         let (mut close, mut install, mut install_pack) = (false, None::<StoreFile>, None::<StoreFile>);
         let mut translate = false;
-        let has_gemini = !self.core.config.gemini_api_key.trim().is_empty();
+        let has_gemini = !self.core.config.gemini_key().is_empty();
         let idle = self.busy == 0;
         let is_pack = d.kind == ProjectKind::Modpack;
         ui.horizontal(|ui| {
@@ -994,7 +994,7 @@ impl App {
             if let Some(Ok(blocks)) = d.body.clone() {
                 d.translating = true;
                 let c = &self.core.config;
-                let (http, key, model, n) = (self.core.http.clone(), c.gemini_api_key.clone(), c.gemini_model.clone(), self.notifier());
+                let (http, key, model, n) = (self.core.http.clone(), c.gemini_key(), c.gemini_model.clone(), self.notifier());
                 let lang = if crate::i18n::is_en() { "English" } else { "Russian" };
                 let (source, id) = (d.project.source, d.project.id.clone());
                 self.rt.spawn(async move {

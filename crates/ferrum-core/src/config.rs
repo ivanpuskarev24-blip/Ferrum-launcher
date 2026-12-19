@@ -38,6 +38,9 @@ pub struct Config {
     pub mirror_mode: String,
 }
 
+/// Модель Gemini по умолчанию. Старые gemini-2.0/2.5-flash закрыты для новых пользователей (ответ 404).
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -45,7 +48,7 @@ impl Default for Config {
             default_memory_mb: 4096,
             default_jvm_args: "-XX:+UseG1GC -XX:MaxGCPauseMillis=200".into(),
             java_path: String::new(),
-            curseforge_api_key: option_env!("FERRUM_CURSEFORGE_KEY").unwrap_or("").into(),
+            curseforge_api_key: String::new(),
             check_updates: true,
             github_repo: option_env!("FERRUM_GITHUB_REPO")
                 .unwrap_or("YOUR_NAME/ferrum-launcher")
@@ -59,19 +62,39 @@ impl Default for Config {
             backup_keep: 5,
             language: "ru".into(),
             gemini_api_key: String::new(),
-            gemini_model: "gemini-2.5-flash".into(),
+            gemini_model: DEFAULT_GEMINI_MODEL.into(),
             proxy_url: String::new(),
             mirror_mode: "fallback".into(),
         }
     }
 }
 
+/// Ключи, вшитые при сборке (из секретов CI), в исходниках их нет.
+const BUILTIN_CURSEFORGE_KEY: &str = match option_env!("FERRUM_CURSEFORGE_KEY") { Some(k) => k, None => "" };
+const BUILTIN_GEMINI_KEY: &str = match option_env!("FERRUM_GEMINI_KEY") { Some(k) => k, None => "" };
+
 impl Config {
+    /// Ключ CurseForge: свой из конфига, иначе вшитый.
+    pub fn curseforge_key(&self) -> String {
+        let own = self.curseforge_api_key.trim();
+        if own.is_empty() { BUILTIN_CURSEFORGE_KEY.trim().to_string() } else { own.to_string() }
+    }
+    /// Ключ Gemini: свой из настроек, иначе вшитый.
+    pub fn gemini_key(&self) -> String {
+        let own = self.gemini_api_key.trim();
+        if own.is_empty() { BUILTIN_GEMINI_KEY.trim().to_string() } else { own.to_string() }
+    }
+
     pub fn load(paths: &Paths) -> Config {
-        std::fs::read_to_string(paths.config_file())
+        let mut c: Config = std::fs::read_to_string(paths.config_file())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Сохранённая устаревшая модель по умолчанию → новая (свою нестандартную не трогаем).
+        if matches!(c.gemini_model.trim(), "" | "gemini-2.5-flash" | "gemini-2.0-flash" | "gemini-1.5-flash") {
+            c.gemini_model = DEFAULT_GEMINI_MODEL.into();
+        }
+        c
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
