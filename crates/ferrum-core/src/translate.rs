@@ -108,7 +108,12 @@ async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         let msg = v["error"]["message"].as_str().unwrap_or("");
-        bail!("{}", crate::tf!("Gemini ответил {}: {}", status, msg));
+        let hint = match status.as_u16() {
+            400 | 401 | 403 => crate::i18n::tr(" · Возможные причины: ключ отключён или неверный (создайте новый на aistudio.google.com и вставьте в «Настройках»), либо Gemini недоступен в вашем регионе без VPN — тогда включите прокси в «Настройках» → «Сеть и скорость загрузки»"),
+            429 => crate::i18n::tr(" · Превышен лимит бесплатных запросов, подождите минуту"),
+            _ => String::new(),
+        };
+        bail!("{}", crate::tf!("Gemini ответил {}: {}{}", status, msg, hint));
     }
     let text = v["candidates"][0]["content"]["parts"][0]["text"].as_str().ok_or_else(|| anyhow!("{}", crate::i18n::tr("пустой ответ Gemini")))?;
     let arr = parse_array(text)?;

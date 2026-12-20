@@ -198,6 +198,10 @@ impl Core {
         let java = self.java_for(inst.java_path.as_deref(), resolved.required_java, p).await?;
         let game_dir = instance::game_dir(&self.paths, &inst.id);
         std::fs::create_dir_all(&game_dir)?;
+        if self.config.share_options {
+            // новая сборка получает ваши настройки графики, управления и языка
+            crate::shared_options::apply(&self.paths, &game_dir, &inst.mc_version, false);
+        }
         let mut jvm = inst.jvm_args.clone().unwrap_or_else(|| self.config.default_jvm_args.clone());
         if let Some(root) = &account.authlib_root {
             // скины и вход на серверах Ely.by; без injector игра всё равно запустится

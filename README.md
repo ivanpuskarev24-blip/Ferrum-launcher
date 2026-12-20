@@ -41,7 +41,7 @@ cargo build --release -p ferrum-launcher   # target/release/ferrum-launcher.exe
 
 ## Релизы и автообновление
 1. Создайте репозиторий на GitHub и загрузите проект.
-2. `git tag v0.1.9; git push origin v0.1.9` — GitHub Actions соберёт .exe и опубликует релиз
+2. `git tag v0.1.10; git push origin v0.1.10` — GitHub Actions соберёт .exe и опубликует релиз
    (`ferrum-launcher-windows-x64.exe` + `.sha256`).
 3. Лаунчер при запуске (если есть интернет) сверяет версию с последним релизом и предлагает обновиться.
    Без интернета проверка пропускается. Репозиторий вшивается при сборке в CI; вручную — в «Настройках».

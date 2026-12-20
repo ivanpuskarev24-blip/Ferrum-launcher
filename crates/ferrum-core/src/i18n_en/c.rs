@@ -80,4 +80,7 @@ pub const EN: &[(&str, &str)] = &[
     ("По скачиваниям", "By downloads"),
     ("Недавно обновлённые", "Recently updated"),
     ("Новые", "Newest"),
+    ("Gemini ответил {}: {}{}", "Gemini responded {}: {}{}"),
+    (" · Возможные причины: ключ отключён или неверный (создайте новый на aistudio.google.com и вставьте в «Настройках»), либо Gemini недоступен в вашем регионе без VPN — тогда включите прокси в «Настройках» → «Сеть и скорость загрузки»", " · Possible causes: the key is disabled or invalid (create a new one at aistudio.google.com and paste it in Settings), or Gemini is unavailable in your region without a VPN — then enable the proxy in Settings → Network and download speed"),
+    (" · Превышен лимит бесплатных запросов, подождите минуту", " · Free request limit exceeded, wait a minute"),
 ];

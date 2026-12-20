@@ -65,9 +65,10 @@ pub fn current_version() -> Version {
     }
 }
 
-/// `v1.2.3` → 1.2.3
+/// `v1.2.3` / `v.1.2.3` → 1.2.3
 pub fn parse_tag(tag: &str) -> Option<Version> {
-    Version::parse(tag.trim().trim_start_matches(['v', 'V'])).ok()
+    // терпим «v1.2.3», «v.1.2.3», «release-1.2.3»: всё до первой цифры отбрасываем
+    Version::parse(tag.trim().trim_start_matches(|c: char| !c.is_ascii_digit())).ok()
 }
 
 /// Для Windows ищем .exe; если несколько — предпочитаем с «windows» в имени.
@@ -180,6 +181,13 @@ pub fn restart_self() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tag_with_stray_dot_is_parsed() {
+        assert_eq!(parse_tag("v.0.1.7"), Version::parse("0.1.7").ok());
+        assert_eq!(parse_tag("v0.1.10"), Version::parse("0.1.10").ok());
+        assert!(parse_tag("nightly").is_none());
+    }
+
     use super::*;
 
     fn rel(tag: &str, assets: &[&str], pre: bool) -> Release {

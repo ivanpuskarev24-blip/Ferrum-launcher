@@ -280,6 +280,11 @@ impl App {
             {
                 self.restore_client_mods(inst.clone());
             }
+            if ui.add_enabled(can_edit_mods, egui::Button::new(tr("Применить общие настройки игры"))).on_hover_text(tr("Заменяет графику, управление и язык этой сборки сохранёнными общими (options.txt)")).clicked() {
+                let gd = instance::game_dir(&self.core.paths, &inst.id);
+                let n = ferrum_core::shared_options::apply(&self.core.paths, &gd, &inst.mc_version, true);
+                self.status = if n > 0 { tf!("Общие настройки применены (файлов: {})", n) } else { tr("Общих настроек для этой версии ещё нет — они сохранятся после первой закрытой игры").to_string() };
+            }
             if self.confirm_delete {
                 if ui.button(egui::RichText::new(tr("Точно удалить")).color(theme::BAD)).clicked() {
                     let _ = instance::delete(&self.core.paths, &inst.id);

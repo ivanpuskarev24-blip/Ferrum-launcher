@@ -210,6 +210,7 @@ pub struct App {
     pub store_installed: Vec<InstalledEntry>,
     pub store_installed_for: Option<StoreTarget>,
     pub store_icons: HashMap<String, Option<egui::TextureHandle>>,
+    pub store_icon_fails: HashMap<String, u8>,
     /// Картинки из описаний проектов (None — ещё грузится или не удалось).
     pub desc_images: HashMap<String, Option<egui::TextureHandle>>,
     pub desc_order: VecDeque<String>,
@@ -450,6 +451,7 @@ impl App {
             store_installed: vec![],
             store_installed_for: None,
             store_icons: HashMap::new(),
+            store_icon_fails: HashMap::new(),
             desc_images: HashMap::new(),
             desc_order: VecDeque::new(),
             desc_failed: HashSet::new(),
@@ -992,6 +994,12 @@ impl App {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 self.status = tf!("Игра закрыта (код {})", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()));
+                if self.core.config.share_options {
+                    if let Some(inst) = self.instances.iter().find(|i| i.id == id) {
+                        let gd = ferrum_core::instance::game_dir(&self.core.paths, &inst.id);
+                        ferrum_core::shared_options::save(&self.core.paths, &gd, &inst.mc_version);
+                    }
+                }
                 if code != Some(0) {
                     if let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() {
                         let (core, n) = (self.core.clone(), self.notifier());
@@ -1156,6 +1164,16 @@ impl App {
                 }
             }
             Msg::StoreIcon { url, img } => {
+                if img.is_none() {
+                    // значок не загрузился: до 2 повторных запросов позже (кадр перерисуется и запросит снова)
+                    let n = self.store_icon_fails.entry(url.clone()).or_insert(0);
+                    *n += 1;
+                    if *n <= 2 {
+                        self.store_icons.remove(&url);
+                        self.ctx.request_repaint_after(std::time::Duration::from_secs(5));
+                        return;
+                    }
+                }
                 let tex = img.map(|(size, px)| self.ctx.load_texture(format!("store-{url}"), egui::ColorImage::from_rgba_unmultiplied(size, &px), Default::default()));
                 self.store_icons.insert(url, tex);
             }

@@ -170,15 +170,25 @@ pub struct SearchPage {
 
 /// Значок проекта для плиток/списка: скачивает и уменьшает (до 4 МБ, таймаут 12 с). Ошибки — None (будет заглушка).
 pub async fn fetch_thumbnail(c: &reqwest::Client, url: &str) -> Option<crate::instance::Rgba> {
-    let resp = c.get(url).timeout(std::time::Duration::from_secs(12)).send().await.ok()?.error_for_status().ok()?;
-    if resp.content_length().map(|l| l > 4_000_000).unwrap_or(false) {
-        return None;
+    // не больше 6 одновременных загрузок значков + до 3 попыток: на медленной сети часть значков раньше пропадала насовсем
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
+    let _permit = SLOTS.acquire().await.ok()?;
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(800 * attempt)).await;
+        }
+        let Ok(resp) = c.get(url).timeout(std::time::Duration::from_secs(20)).send().await else { continue };
+        let Ok(resp) = resp.error_for_status() else { continue };
+        if resp.content_length().map(|l| l > 4_000_000).unwrap_or(false) {
+            return None;
+        }
+        let Ok(bytes) = resp.bytes().await else { continue };
+        if bytes.len() > 4_000_000 {
+            return None;
+        }
+        return tokio::task::spawn_blocking(move || crate::instance::decode_thumbnail(&bytes, 96)).await.ok()?;
     }
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.len() > 4_000_000 {
-        return None;
-    }
-    tokio::task::spawn_blocking(move || crate::instance::decode_thumbnail(&bytes, 96)).await.ok()?
+    None
 }
 
 /// Картинка из описания/галереи проекта (до `max_bytes`), уменьшенная до `side` пикселей по большей стороне.
