@@ -36,6 +36,8 @@ pub struct Config {
     pub share_options: bool,
     /// Имя автора и токен GitHub для публикации авторских сборок (нужны только автору).
     pub packs_author: String,
+    /// Быть «в сети» для друзей (вкладка «Друзья»).
+    pub friends_online: bool,
     pub packs_token: String,
     /// Прокси для всех загрузок: http://host:port, https://… или socks5://host:port (пусто = без прокси).
     pub proxy_url: String,
@@ -70,6 +72,7 @@ impl Default for Config {
             gemini_model: DEFAULT_GEMINI_MODEL.into(),
             share_options: true,
             packs_author: String::new(),
+            friends_online: true,
             packs_token: String::new(),
             proxy_url: String::new(),
             mirror_mode: "fallback".into(),

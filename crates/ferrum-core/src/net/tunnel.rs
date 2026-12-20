@@ -102,7 +102,7 @@ impl TunnelJoin {
 }
 
 /// Выбранный путь соединения: (вид, задержка мс).
-fn selected_path(conn: &iroh::endpoint::Connection) -> Option<(PathKind, u32)> {
+pub(crate) fn selected_path(conn: &iroh::endpoint::Connection) -> Option<(PathKind, u32)> {
     let list = conn.paths();
     for p in list.iter() {
         if p.is_selected() {

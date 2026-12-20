@@ -516,6 +516,130 @@ fn first_wins(ctx: &CrashContext, a: &[&str]) -> bool {
     }
 }
 
+/// Сбои до загрузки Forge/Fabric: JVM, модули, нативные библиотеки, повреждённые файлы версии, мод не того загрузчика, коды выхода.
+fn rule_early(ctx: &CrashContext, text: &str, exit_code: Option<i32>, out: &mut Vec<Finding>) {
+    // Конфликт модулей Java (дубли библиотек в classpath / старый лаунчер)
+    if let Some(c) = re!(r"ResolutionException: Module ([\w.\-]+) contains package ([\w.]+)").captures(text) {
+        out.push(advice(
+            "module-resolution",
+            &tf!("Конфликт модулей Java: {} / {}", &c[1], &c[2]),
+            &tr("Одна и та же библиотека попала в запуск дважды (обычно ошибка старого лаунчера или дубли модов). Обновите Ferrum до последней версии, удалите дубли модов и перезапустите игру."),
+        ));
+    } else if re!(r"ResolutionException|FindException: Module ").is_match(text) {
+        out.push(advice(
+            "module-resolution",
+            &tr("Ошибка модулей Java при старте"),
+            &tr("Загрузчику не хватает библиотеки или Java не подходит. Проверьте версию Java в настройках сборки и переустановите загрузчик (удалите сборку и создайте заново, если не помогло)."),
+        ));
+    }
+    // Нативные библиотеки LWJGL не найдены
+    if re!(r"UnsatisfiedLinkError: no (lwjgl|lwjgl64|jinput|OpenAL\w*) in java\.library\.path|Failed to locate library: lwjgl").is_match(text) {
+        out.push(advice(
+            "natives-missing",
+            &tr("Не найдены нативные библиотеки LWJGL"),
+            &tr("Папка natives пуста или не создана. Обновите Ferrum до последней версии и запустите сборку снова — лаунчер докачает и распакует нативные файлы. Антивирус мог удалить .dll — добавьте папку Ferrum в исключения."),
+        ));
+    }
+    if text.contains("Can't load IA 32-bit .dll on a AMD 64-bit platform") || text.contains("Can't load AMD 64-bit .dll on a IA 32-bit platform") {
+        out.push(advice(
+            "java-bitness",
+            &tr("Java не той разрядности"),
+            &tr("Установлена 32-битная Java на 64-битной системе (или наоборот). Укажите 64-битную Java в настройках сборки или уберите путь, чтобы лаунчер подобрал её сам."),
+        ));
+    }
+    // Нет главного класса / библиотек загрузчика
+    if let Some(c) = re!(r"Could not find or load main class ([\w.$]+)|ClassNotFoundException: ([\w.$]*(?:BootstrapLauncher|KnotClient|LaunchWrapper|MinecraftMain)[\w.$]*)").captures(text) {
+        let class = c.get(1).or(c.get(2)).map(|m| m.as_str()).unwrap_or("");
+        out.push(advice(
+            "main-class",
+            &tf!("Не найден главный класс запуска ({})", class),
+            &tr("Не скачались файлы загрузчика или версии. Запустите сборку снова (лаунчер докачает недостающее); если не помогло — удалите папку versions этой версии и запустите ещё раз."),
+        ));
+    }
+    if re!(r"NoClassDefFoundError: net/minecraft/(client|server)/Main|NoClassDefFoundError: net/minecraft/client/Minecraft\b").is_match(text) && !re!(r"Caused by: java\.lang\.ClassNotFoundException: .*mod").is_match(text) {
+        out.push(advice(
+            "client-jar",
+            &tr("Файл клиента Minecraft повреждён или не соответствует загрузчику"),
+            &tr("Удалите файл версии (папка versions → ваша версия) и запустите игру: лаунчер скачает его заново. Проверьте, что версия загрузчика подходит к версии Minecraft."),
+        ));
+    }
+    // Параметры памяти и общая ошибка запуска JVM
+    if text.contains("Initial heap size set to a larger value than the maximum heap size") {
+        out.push(advice(
+            "xms-gt-xmx",
+            &tr("Начальный размер памяти больше максимального"),
+            &tr("В JVM-аргументах сборки задан -Xms больше -Xmx. Уберите -Xms из аргументов в настройках сборки."),
+        ));
+    }
+    if text.contains("Could not create the Java Virtual Machine") || text.contains("Error occurred during initialization of VM") {
+        if !out.iter().any(|f| matches!(f.id, "heap-reserve" | "bad-jvm-arg" | "xms-gt-xmx")) {
+            out.push(advice(
+                "jvm-init",
+                &tr("Java не смогла запуститься"),
+                &tr("Проверьте JVM-аргументы и объём памяти в настройках сборки (попробуйте 3–4 ГБ и пустые аргументы), закройте другие тяжёлые программы."),
+            ));
+        }
+    }
+    if re!(r"java\.lang\.UnsupportedOperationException: The Security Manager is deprecated|-XX:\+UseConcMarkSweepGC|UseConcMarkSweepGC").is_match(text) && text.contains("Unrecognized") {
+        out.push(advice("old-gc-flag", &tr("Устаревший параметр сборщика мусора"), &tr("Уберите -XX:+UseConcMarkSweepGC из JVM-аргументов: на новой Java его нет.")));
+    }
+    // Диск и права
+    if re!(r"(?i)no space left on device|недостаточно места на диске|There is not enough space on the disk").is_match(text) {
+        out.push(advice("disk-full", &tr("Закончилось место на диске"), &tr("Освободите место на диске с игрой (нужно несколько ГБ) и запустите снова.")));
+    }
+    if re!(r"(?i)AccessDeniedException|Отказано в доступе|Access is denied").is_match(text) {
+        out.push(advice(
+            "access-denied",
+            &tr("Нет доступа к файлам"),
+            &tr("Антивирус или права Windows блокируют файл. Добавьте папку Ferrum в исключения антивируса и не держите игру в защищённых папках (Program Files)."),
+        ));
+    }
+    if re!(r"(?i)'java(w)?(\.exe)?' is not recognized|Не удаётся найти указанный файл.*java|java\.exe.*(не найден|not found)").is_match(text) {
+        out.push(advice("java-missing", &tr("Не найдена Java"), &tr("Путь к Java в настройках неверный. Очистите поле «Путь к Java» — лаунчер скачает подходящую сам.")));
+    }
+    // Мод не для этого загрузчика (ломает старт ещё до загрузки модов)
+    let mut bad: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if re!(r"(?i)Invalid mod file found|InvalidModFileException|Missing or invalid mods\.toml|has no mods\.toml|is not a valid mod file|Failed to load mod file|ModFileLoadingException").is_match(line) && !line.contains("fmlcore") && !line.contains("javafmllanguage") && !line.contains("lowcodelanguage") && !line.contains("mclanguage") {
+            for c in re!(r"([^\\/\s'\x22:]+\.jar)").captures_iter(line) {
+                bad.push(c[1].to_string());
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    for n in bad {
+        if let Some(m) = ctx.mods.iter().find(|m| m.enabled && m.file_name == n) {
+            out.push(finding(
+                "wrong-loader-mod",
+                tf!("Мод «{}» не подходит к этому загрузчику", m.display_name()),
+                tr("Загрузчик не смог прочитать файл мода (мод для другого загрузчика или повреждён). Отключим его."),
+                Confidence::High,
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("мод не подходит к загрузчику") }],
+            ));
+        }
+    }
+    // Дубли модов
+    if re!(r"(?i)duplicate mod|found duplicate mods|Mod .* is duplicated|DuplicateModsFoundException").is_match(text) {
+        out.push(advice("duplicate-mods", &tr("В папке mods лежат дубли одного мода"), &tr("Оставьте в списке модов только одну версию каждого мода (лишние отключите или удалите).")));
+    }
+    // Нет вывода, только код выхода
+    if out.is_empty() {
+        if let Some(code) = exit_code.filter(|c| *c != 0) {
+            let (id, title, text_) = match code as u32 {
+                0xC0000005 => ("exit-av", tr("Игра упала с нарушением доступа к памяти (0xC0000005)"), tr("Чаще всего виноват драйвер видеокарты, оверлей (Steam, Discord, MSI Afterburner) или нехватка памяти. Обновите драйвер и отключите оверлеи.")),
+                0xC0000409 => ("exit-stack", tr("Игра упала (0xC0000409)"), tr("Обычно это драйвер видеокарты или оверлей. Обновите драйвер, отключите оверлеи и запустите на дискретной видеокарте.")),
+                0xC0000142 | 0xC0000135 => ("exit-dll", tr("Не загрузилась системная библиотека"), tr("Установите актуальные пакеты Microsoft Visual C++ (x64) и перезапустите компьютер.")),
+                0xC000013A | 0xC0000008 => ("exit-killed", tr("Игру закрыли извне"), tr("Процесс завершили вручную или закрылась консоль. Запустите игру через лаунчер и не закрывайте его.")),
+                137 | 0xCFFFFFFF | 0xFFFFFFFF => ("exit-oom-kill", tr("Системе не хватило памяти — процесс убит"), tr("Уменьшите память для игры (3–4 ГБ при 8 ГБ ОЗУ) и закройте браузер и другие программы.")),
+                1 => ("exit-1", tr("Игра закрылась с ошибкой без подробностей"), tr("Лог пустой — игра упала до старта загрузчика. Проверьте: версию Java (для 1.16 и старше нужна Java 8, для 1.17+ — 17/21), память, JVM-аргументы и недавно добавленные моды. Включите «Сохранить в файл» в логе игры и пришлите файл.")),
+                _ => ("exit-code", tf!("Игра завершилась с кодом {}", code), tr("В логе нет понятной причины. Проверьте Java, память, JVM-аргументы и недавно добавленные моды.")),
+            };
+            out.push(advice(id, &title, &text_));
+        }
+    }
+}
+
 fn rule_known_conflicts(ctx: &CrashContext, out: &mut Vec<Finding>) {
     for (a, b, note) in CONFLICTS {
         let (ma, mb) = (mods_matching(ctx, a), mods_matching(ctx, b));
@@ -572,6 +696,7 @@ pub fn analyze(ctx: &CrashContext, input: &CrashInput) -> RepairPlan {
     rule_config(&text, &mut out);
     rule_corrupt_jar(ctx, &text, &mut out);
     rule_gpu_and_native(&text, &mut out);
+    rule_early(ctx, &text, input.exit_code, &mut out);
     rule_server_misc(ctx, &text, &mut out);
     static_checks(ctx, &mut out);
     rule_known_conflicts(ctx, &mut out);
@@ -735,5 +860,23 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         let plan = analyze(&c, &input(""));
         assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name.starts_with("sodium"))));
         assert!(!plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name == "embeddium-0.3.jar")));
+    }
+
+    #[test]
+    fn early_failures_are_recognized() {
+        let c = ctx(GameSide::Client, vec![]);
+        let p = analyze(&c, &input("Exception in thread \"main\" java.lang.module.ResolutionException: Module minecraft contains package net.minecraft.server, module _1._20._1 exports package net.minecraft.server to minecraft"));
+        assert!(p.findings.iter().any(|f| f.id == "module-resolution"));
+        let p = analyze(&c, &input("Caused by: java.lang.UnsatisfiedLinkError: no lwjgl in java.library.path"));
+        assert!(p.findings.iter().any(|f| f.id == "natives-missing"));
+        let p = analyze(&c, &input("Error occurred during initialization of VM\nInitial heap size set to a larger value than the maximum heap size"));
+        assert!(p.findings.iter().any(|f| f.id == "xms-gt-xmx"));
+        let mut i = input("");
+        i.exit_code = Some(0xC0000409u32 as i32);
+        assert!(analyze(&c, &i).findings.iter().any(|f| f.id == "exit-stack"));
+        let m = mk("bad-mod.jar", "bad", "1", &[]);
+        let c2 = ctx(GameSide::Client, vec![m]);
+        let p = analyze(&c2, &input("net.minecraftforge.fml.loading.moddiscovery.InvalidModFileException: Invalid mod file found C:\\mods\\bad-mod.jar: Missing mods.toml"));
+        assert!(p.findings.iter().any(|f| f.id == "wrong-loader-mod"));
     }
 }

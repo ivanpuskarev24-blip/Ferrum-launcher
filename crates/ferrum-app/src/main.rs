@@ -11,6 +11,7 @@ mod richtext_ui;
 mod tray;
 mod tab_backup;
 mod tab_custom;
+mod tab_friends;
 mod tab_network;
 mod tab_packs;
 mod tab_play;
