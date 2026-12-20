@@ -161,7 +161,13 @@ fn lib_native_file(lib: &Library, env: &RuleEnv) -> Option<LibFile> {
     let map = lib.natives.as_ref()?;
     let arch_bits = if cfg!(target_pointer_width = "64") { "64" } else { "32" };
     let classifier = map.get(env.os_name)?.replace("${arch}", arch_bits);
-    let art = lib.downloads.as_ref()?.classifiers.as_ref()?.get(&classifier)?;
+    let art = lib.downloads.as_ref().and_then(|d| d.classifiers.as_ref()).and_then(|c| c.get(&classifier));
+    let Some(art) = art else {
+        // Старый формат (Forge 1.7.10 и т.п.): блока downloads нет, файл определяется по координатам Maven + классификатору.
+        let rel = maven_path(&format!("{}:{classifier}", lib.name))?;
+        let urls = maven_urls(lib, &rel);
+        return Some(LibFile { rel, urls, sha1: None, size: 0 });
+    };
     let rel = art
         .path
         .clone()
@@ -383,4 +389,24 @@ pub async fn ensure_vanilla_jar(
         http::download_file(c, &d.url, &jar, d.sha1.as_deref(), None).await?;
     }
     Ok(json)
+}
+
+#[cfg(test)]
+mod legacy_natives_tests {
+    use super::*;
+
+    #[test]
+    fn old_format_native_without_downloads_is_found() {
+        let lib: Library = serde_json::from_str(
+            r#"{"name":"org.lwjgl.lwjgl:lwjgl-platform:2.9.1","natives":{"windows":"natives-windows","linux":"natives-linux"},"extract":{"exclude":["META-INF/"]}}"#,
+        )
+        .unwrap();
+        let env = RuleEnv::current(HashMap::new());
+        let f = lib_native_file(&lib, &env);
+        if cfg!(windows) || cfg!(target_os = "linux") {
+            let f = f.expect("native file");
+            assert!(f.rel.ends_with("lwjgl-platform-2.9.1-natives-windows.jar") || f.rel.ends_with("lwjgl-platform-2.9.1-natives-linux.jar"), "{}", f.rel);
+            assert!(!f.urls.is_empty());
+        }
+    }
 }
