@@ -7,7 +7,7 @@ use crate::paths::Paths;
 use crate::play::Core;
 use crate::progress::SharedProgress;
 use crate::{i18n::tr, tf};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use chacha20poly1305::aead::stream::{DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::aead::KeyInit;
 use chacha20poly1305::ChaCha20Poly1305;
@@ -347,18 +347,47 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         .await?
     };
     let rid = rel["id"].as_u64().ok_or_else(|| anyhow!("{}", tr("GitHub не вернул номер релиза")))?;
-    let file = tokio::fs::File::open(&enc).await?;
-    let stream = tokio_util::io::ReaderStream::new(file);
+    let up_client = crate::http::build_upload_client(&core.config.proxy_url).unwrap_or_else(|_| core.http.clone());
     let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={id}.fpack");
-    let resp = req(c, reqwest::Method::POST, &up, token)
-        .header("Content-Type", "application/octet-stream")
-        .header("Content-Length", len)
-        .timeout(std::time::Duration::from_secs(3600))
-        .body(reqwest::Body::wrap_stream(stream))
-        .send()
-        .await
-        .context(tr("загрузка на GitHub"))?;
-    check(resp).await?;
+    let mut last_err = None;
+    for attempt in 1..=3u32 {
+        if attempt > 1 {
+            p.set_label(&tf!("Загрузка сборки «{}»: попытка {} из 3", name, attempt));
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            // от прошлой неудачной попытки мог остаться недогруженный файл
+            if let Ok(v) = req(&up_client, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token).send().await {
+                if let Ok(r) = check(v).await {
+                    for a in r["assets"].as_array().cloned().unwrap_or_default() {
+                        if let Some(aid) = a["id"].as_u64() {
+                            let _ = req(&up_client, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+                        }
+                    }
+                }
+            }
+        }
+        let file = tokio::fs::File::open(&enc).await?;
+        let stream = tokio_util::io::ReaderStream::new(file);
+        let sent = req(&up_client, reqwest::Method::POST, &up, token)
+            .header("Content-Type", "application/octet-stream")
+            .header("Content-Length", len)
+            .timeout(std::time::Duration::from_secs(7200))
+            .body(reqwest::Body::wrap_stream(stream))
+            .send()
+            .await;
+        match sent {
+            Ok(resp) => match check(resp).await {
+                Ok(_) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            },
+            Err(e) => last_err = Some(anyhow!("{e:#}")),
+        }
+    }
+    if let Some(e) = last_err {
+        return Err(e.context(tr("загрузка на GitHub не удалась (медленная сеть? включите прокси в «Настройках» → «Сеть и скорость загрузки»)")));
+    }
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_file(&enc);
     Ok(tf!("Сборка «{}» опубликована (файлов: {}, {} МБ)", name, files, len / 1_000_000))

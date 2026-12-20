@@ -96,4 +96,6 @@ pub const EN: &[(&str, &str)] = &[
     ("GitHub не вернул номер релиза", "GitHub did not return a release id"),
     ("загрузка на GitHub", "upload to GitHub"),
     ("Сборка «{}» опубликована (файлов: {}, {} МБ)", "Pack \"{}\" published (files: {}, {} MB)"),
+    ("Загрузка сборки «{}»: попытка {} из 3", "Uploading \"{}\": attempt {} of 3"),
+    ("загрузка на GitHub не удалась (медленная сеть? включите прокси в «Настройках» → «Сеть и скорость загрузки»)", "upload to GitHub failed (slow network? enable the proxy in Settings → Network and download speed)"),
 ];

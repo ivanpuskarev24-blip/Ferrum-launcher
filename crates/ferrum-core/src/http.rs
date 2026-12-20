@@ -31,6 +31,19 @@ pub fn build_client_with(proxy: &str) -> Result<reqwest::Client> {
     Ok(b.build()?)
 }
 
+/// Клиент для больших загрузок (публикация сборок): длинные таймауты, без таймаута чтения.
+pub fn build_upload_client(proxy: &str) -> Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(60))
+        .tcp_keepalive(Duration::from_secs(30));
+    let proxy = proxy.trim();
+    if !proxy.is_empty() {
+        b = b.proxy(reqwest::Proxy::all(proxy).with_context(|| crate::tf!("некорректный адрес прокси: {}", proxy))?);
+    }
+    Ok(b.build()?)
+}
+
 // ---------- зеркало BMCLAPI ----------
 
 static MIRROR_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
