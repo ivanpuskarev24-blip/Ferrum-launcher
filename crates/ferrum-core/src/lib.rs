@@ -14,6 +14,7 @@ pub mod modpack;
 pub mod mods;
 pub mod net;
 pub mod mojang;
+pub mod packs;
 pub mod paths;
 pub mod play;
 pub mod process;

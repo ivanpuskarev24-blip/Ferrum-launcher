@@ -98,6 +98,14 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text(tr("пусто = встроенный ключ")).desired_width(380.0));
             ui.end_row();
 
+            ui.label(tr("Имя автора (для публикации сборок)"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_author).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Токен GitHub автора"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_token).password(true).hint_text(tr("только для публикации сборок")).desired_width(380.0));
+            ui.end_row();
+
             ui.label(tr("Модель Gemini"));
             ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_model).desired_width(380.0));
             ui.end_row();

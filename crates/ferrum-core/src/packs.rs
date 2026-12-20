@@ -1,0 +1,415 @@
+//! Авторские сборки: автор публикует сборку в приватный GitHub-репозиторий (как зашифрованный архив),
+//! остальные пользователи Ferrum видят каталог и ставят сборки прямо из лаунчера.
+//! Репозиторий и ключи вшиваются при сборке (секреты CI), в исходниках их нет.
+use crate::instance::{self, Instance};
+use crate::loaders::Loader;
+use crate::paths::Paths;
+use crate::play::Core;
+use crate::progress::SharedProgress;
+use crate::{i18n::tr, tf};
+use anyhow::{anyhow, bail, Context, Result};
+use chacha20poly1305::aead::stream::{DecryptorBE32, EncryptorBE32};
+use chacha20poly1305::aead::KeyInit;
+use chacha20poly1305::ChaCha20Poly1305;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::path::Path;
+
+const BUILTIN_REPO: &str = match option_env!("FERRUM_PACKS_REPO") { Some(v) => v, None => "" };
+const BUILTIN_TOKEN: &str = match option_env!("FERRUM_PACKS_TOKEN") { Some(v) => v, None => "" };
+const BUILTIN_KEY: &str = match option_env!("FERRUM_PACKS_KEY") { Some(v) => v, None => "" };
+
+const MAGIC: &[u8; 5] = b"FRMP1";
+const CHUNK: usize = 64 * 1024;
+const TAG: usize = 16;
+const META_NAME: &str = "ferrum-pack.json";
+/// Что попадает в сборку автора (миры, логи, скриншоты — нет).
+const INCLUDE_DIRS: [&str; 8] = ["mods", "config", "defaultconfigs", "resourcepacks", "shaderpacks", "kubejs", "scripts", "datapacks"];
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PackMeta {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    pub mc_version: String,
+    pub loader: Loader,
+    #[serde(default)]
+    pub loader_version: Option<String>,
+    #[serde(default)]
+    pub updated: u64,
+    /// Размер файла в каталоге (заполняется при чтении списка).
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub asset_id: u64,
+}
+
+/// Каталог настроен в этой сборке лаунчера (репозиторий, ключ чтения и ключ шифрования вшиты).
+pub fn configured() -> bool {
+    !BUILTIN_REPO.trim().is_empty() && !BUILTIN_TOKEN.trim().is_empty() && !BUILTIN_KEY.trim().is_empty()
+}
+
+fn key() -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"ferrum-pack-key-v1");
+    h.update(BUILTIN_KEY.trim().as_bytes());
+    h.finalize().into()
+}
+
+// ---------- шифрование ----------
+
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        let k = r.read(&mut buf[n..])?;
+        if k == 0 {
+            break;
+        }
+        n += k;
+    }
+    Ok(n)
+}
+
+pub fn encrypt_file(src: &Path, dst: &Path, key: &[u8; 32]) -> Result<()> {
+    let mut nonce = [0u8; 7];
+    let mut h = Sha256::new();
+    h.update(key);
+    h.update(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0).to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    h.update(src.to_string_lossy().as_bytes());
+    nonce.copy_from_slice(&h.finalize()[..7]);
+    let mut enc = Some(EncryptorBE32::from_aead(ChaCha20Poly1305::new(key.into()), (&nonce).into()));
+    let mut r = std::io::BufReader::new(std::fs::File::open(src)?);
+    let mut w = std::io::BufWriter::new(std::fs::File::create(dst)?);
+    w.write_all(MAGIC)?;
+    w.write_all(&nonce)?;
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let n = read_full(&mut r, &mut buf)?;
+        if n == CHUNK {
+            let out = enc.as_mut().unwrap().encrypt_next(&buf[..]).map_err(|_| anyhow!("encrypt"))?;
+            w.write_all(&out)?;
+        } else {
+            let out = enc.take().unwrap().encrypt_last(&buf[..n]).map_err(|_| anyhow!("encrypt"))?;
+            w.write_all(&out)?;
+            break;
+        }
+    }
+    w.flush()?;
+    Ok(())
+}
+
+pub fn decrypt_file(src: &Path, dst: &Path, key: &[u8; 32]) -> Result<()> {
+    let bad = || anyhow!("{}", tr("файл сборки повреждён или создан другим лаунчером"));
+    let mut r = std::io::BufReader::new(std::fs::File::open(src)?);
+    let mut head = [0u8; 12];
+    r.read_exact(&mut head).map_err(|_| bad())?;
+    if &head[..5] != MAGIC {
+        return Err(bad());
+    }
+    let mut dec = Some(DecryptorBE32::from_aead(ChaCha20Poly1305::new(key.into()), (&head[5..12]).into()));
+    let mut w = std::io::BufWriter::new(std::fs::File::create(dst)?);
+    let mut buf = vec![0u8; CHUNK + TAG];
+    loop {
+        let n = read_full(&mut r, &mut buf)?;
+        if n == CHUNK + TAG {
+            let out = dec.as_mut().unwrap().decrypt_next(&buf[..]).map_err(|_| bad())?;
+            w.write_all(&out)?;
+        } else {
+            let out = dec.take().unwrap().decrypt_last(&buf[..n]).map_err(|_| bad())?;
+            w.write_all(&out)?;
+            break;
+        }
+    }
+    w.flush()?;
+    Ok(())
+}
+
+// ---------- упаковка сборки ----------
+
+fn add_dir(zw: &mut zip::ZipWriter<std::fs::File>, root: &Path, dir: &Path, count: &mut usize) -> Result<()> {
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            add_dir(zw, root, &path, count)?;
+        } else if path.is_file() && !path.to_string_lossy().ends_with(".disabled") {
+            let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file(rel, opts)?;
+            std::io::copy(&mut std::io::BufReader::new(std::fs::File::open(&path)?), zw)?;
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Собирает zip из папки игры сборки. Возвращает число файлов.
+pub fn export_instance(paths: &Paths, inst: &Instance, meta: &PackMeta, out: &Path) -> Result<usize> {
+    let gd = instance::game_dir(paths, &inst.id);
+    let mut zw = zip::ZipWriter::new(std::fs::File::create(out)?);
+    zw.start_file(META_NAME, zip::write::SimpleFileOptions::default())?;
+    zw.write_all(serde_json::to_string_pretty(meta)?.as_bytes())?;
+    let mut count = 0;
+    for d in INCLUDE_DIRS {
+        let p = gd.join(d);
+        if p.is_dir() {
+            add_dir(&mut zw, &gd, &p, &mut count)?;
+        }
+    }
+    zw.finish()?;
+    Ok(count)
+}
+
+/// Распаковывает файлы сборки в папку игры (только разрешённые папки, без выхода за пределы).
+pub fn extract_pack(zip_path: &Path, game_dir: &Path) -> Result<usize> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    let mut n = 0;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i)?;
+        if f.is_dir() {
+            continue;
+        }
+        let Some(rel) = f.enclosed_name() else { continue };
+        let first = rel.components().next().map(|c| c.as_os_str().to_string_lossy().to_string()).unwrap_or_default();
+        if !INCLUDE_DIRS.contains(&first.as_str()) {
+            continue;
+        }
+        let dest = game_dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::io::copy(&mut f, &mut std::fs::File::create(&dest)?)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn read_meta(zip_path: &Path) -> Result<PackMeta> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    let mut s = String::new();
+    z.by_name(META_NAME).map_err(|_| anyhow!("{}", tr("в архиве нет описания сборки")))?.read_to_string(&mut s)?;
+    Ok(serde_json::from_str(&s)?)
+}
+
+// ---------- GitHub ----------
+
+fn req(c: &reqwest::Client, m: reqwest::Method, url: &str, token: &str) -> reqwest::RequestBuilder {
+    c.request(m, url)
+        .header("Authorization", format!("Bearer {}", token.trim()))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+}
+
+async fn check(resp: reqwest::Response) -> Result<Value> {
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["message"].as_str().map(|s| s.to_string())).unwrap_or_default();
+        bail!("{}", tf!("каталог сборок ответил {}: {}", status, msg));
+    }
+    Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// Список опубликованных сборок.
+pub async fn list(c: &reqwest::Client) -> Result<Vec<PackMeta>> {
+    if !configured() {
+        bail!("{}", tr("каталог авторских сборок не настроен в этой версии лаунчера"));
+    }
+    let url = format!("https://api.github.com/repos/{}/releases?per_page=100", BUILTIN_REPO.trim());
+    let v = check(req(c, reqwest::Method::GET, &url, BUILTIN_TOKEN).timeout(std::time::Duration::from_secs(30)).send().await?).await?;
+    let mut out = Vec::new();
+    for r in v.as_array().cloned().unwrap_or_default() {
+        if !r["tag_name"].as_str().unwrap_or("").starts_with("pack-") {
+            continue;
+        }
+        let Some(body) = r["body"].as_str() else { continue };
+        let Ok(mut m) = serde_json::from_str::<PackMeta>(body) else { continue };
+        let a = &r["assets"][0];
+        m.asset_id = a["id"].as_u64().unwrap_or(0);
+        m.size = a["size"].as_u64().unwrap_or(0);
+        if m.asset_id != 0 {
+            out.push(m);
+        }
+    }
+    out.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(out)
+}
+
+/// Скачивает, расшифровывает и устанавливает сборку из каталога.
+pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<Instance> {
+    let tmp = core.paths.cache_dir().join("packs");
+    std::fs::create_dir_all(&tmp)?;
+    let (enc, zip_path) = (tmp.join(format!("{}.fpack", meta.id)), tmp.join(format!("{}.zip", meta.id)));
+    p.reset(&tf!("Скачивание сборки «{}»", meta.name));
+    p.add_total(meta.size);
+    let url = format!("https://api.github.com/repos/{}/releases/assets/{}", BUILTIN_REPO.trim(), meta.asset_id);
+    let mut resp = req(&core.http, reqwest::Method::GET, &url, BUILTIN_TOKEN)
+        .header("Accept", "application/octet-stream")
+        .timeout(std::time::Duration::from_secs(3600))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("{}", tf!("не удалось скачать сборку: {}", resp.status()));
+    }
+    {
+        let mut f = tokio::fs::File::create(&enc).await?;
+        use tokio::io::AsyncWriteExt;
+        while let Some(chunk) = resp.chunk().await? {
+            p.add_done(chunk.len() as u64);
+            f.write_all(&chunk).await?;
+        }
+        f.flush().await?;
+    }
+    p.set_label(&tr("Распаковка сборки"));
+    let (e2, z2) = (enc.clone(), zip_path.clone());
+    tokio::task::spawn_blocking(move || decrypt_file(&e2, &z2, &key())).await??;
+    let z3 = zip_path.clone();
+    let inner = tokio::task::spawn_blocking(move || read_meta(&z3)).await??;
+    let inst = core.create_instance(&meta.name, &inner.mc_version, inner.loader, inner.loader_version.clone(), p).await?;
+    let gd = instance::game_dir(&core.paths, &inst.id);
+    let z4 = zip_path.clone();
+    tokio::task::spawn_blocking(move || extract_pack(&z4, &gd)).await??;
+    let _ = std::fs::remove_file(&enc);
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(inst)
+}
+
+fn slug(name: &str) -> String {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    if s.is_empty() { "pack".into() } else { s }
+}
+
+/// Публикует сборку автора (нужен токен GitHub с правом записи в репозиторий каталога).
+pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: &str, description: &str, token: &str, p: &SharedProgress) -> Result<String> {
+    if !configured() {
+        bail!("{}", tr("каталог авторских сборок не настроен в этой версии лаунчера"));
+    }
+    if token.trim().is_empty() {
+        bail!("{}", tr("укажите токен GitHub для публикации в «Настройках»"));
+    }
+    let name = if name.trim().is_empty() { inst.name.clone() } else { name.trim().to_string() };
+    let id = slug(&name);
+    let mut meta = PackMeta {
+        id: id.clone(),
+        name: name.clone(),
+        author: if author.trim().is_empty() { "Ferrum".into() } else { author.trim().to_string() },
+        description: description.trim().to_string(),
+        mc_version: inst.mc_version.clone(),
+        loader: inst.loader,
+        loader_version: inst.loader_version.clone(),
+        updated: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        size: 0,
+        asset_id: 0,
+    };
+    let tmp = core.paths.cache_dir().join("packs");
+    std::fs::create_dir_all(&tmp)?;
+    let (zip_path, enc) = (tmp.join(format!("{id}-pub.zip")), tmp.join(format!("{id}-pub.fpack")));
+    p.reset(&tf!("Упаковка сборки «{}»", name));
+    let (paths, i2, m2, z2) = (core.paths.clone(), inst.clone(), meta.clone(), zip_path.clone());
+    let files = tokio::task::spawn_blocking(move || export_instance(&paths, &i2, &m2, &z2)).await??;
+    let (z3, e3) = (zip_path.clone(), enc.clone());
+    tokio::task::spawn_blocking(move || encrypt_file(&z3, &e3, &key())).await??;
+    let len = std::fs::metadata(&enc)?.len();
+    meta.size = len;
+    p.set_label(&tf!("Загрузка сборки «{}» ({} МБ)", name, len / 1_000_000));
+
+    let repo = BUILTIN_REPO.trim();
+    let tag = format!("pack-{id}");
+    let body = serde_json::to_string(&meta)?;
+    let c = &core.http;
+    let existing = req(c, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"), token).send().await?;
+    let rel: Value = if existing.status().as_u16() == 404 {
+        check(
+            req(c, reqwest::Method::POST, &format!("https://api.github.com/repos/{repo}/releases"), token)
+                .json(&serde_json::json!({"tag_name": tag, "name": name, "body": body, "draft": false, "prerelease": false}))
+                .send()
+                .await?,
+        )
+        .await?
+    } else {
+        let r = check(existing).await?;
+        let rid = r["id"].as_u64().unwrap_or(0);
+        for a in r["assets"].as_array().cloned().unwrap_or_default() {
+            if let Some(aid) = a["id"].as_u64() {
+                let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+            }
+        }
+        check(
+            req(c, reqwest::Method::PATCH, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token)
+                .json(&serde_json::json!({"name": name, "body": body}))
+                .send()
+                .await?,
+        )
+        .await?
+    };
+    let rid = rel["id"].as_u64().ok_or_else(|| anyhow!("{}", tr("GitHub не вернул номер релиза")))?;
+    let file = tokio::fs::File::open(&enc).await?;
+    let stream = tokio_util::io::ReaderStream::new(file);
+    let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={id}.fpack");
+    let resp = req(c, reqwest::Method::POST, &up, token)
+        .header("Content-Type", "application/octet-stream")
+        .header("Content-Length", len)
+        .timeout(std::time::Duration::from_secs(3600))
+        .body(reqwest::Body::wrap_stream(stream))
+        .send()
+        .await
+        .context(tr("загрузка на GitHub"))?;
+    check(resp).await?;
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = std::fs::remove_file(&enc);
+    Ok(tf!("Сборка «{}» опубликована (файлов: {}, {} МБ)", name, files, len / 1_000_000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypt_decrypt_roundtrip_and_wrong_key() {
+        let base = std::env::temp_dir().join(format!("ferrum-packs-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let key = [7u8; 32];
+        for len in [0usize, 1, CHUNK - 1, CHUNK, CHUNK + 1, CHUNK * 3 + 17] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let (src, enc, dec) = (base.join("s"), base.join("e"), base.join("d"));
+            std::fs::write(&src, &data).unwrap();
+            encrypt_file(&src, &enc, &key).unwrap();
+            decrypt_file(&enc, &dec, &key).unwrap();
+            assert_eq!(std::fs::read(&dec).unwrap(), data, "len {len}");
+            assert!(decrypt_file(&enc, &base.join("x"), &[9u8; 32]).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_and_extract_keep_only_allowed_dirs() {
+        let base = std::env::temp_dir().join(format!("ferrum-packs2-{}", std::process::id()));
+        let paths = Paths::at(base.join("root"));
+        let inst = instance::create(&paths, "T", "1.20.1", Loader::Fabric, None, "1.20.1").unwrap();
+        let gd = instance::game_dir(&paths, &inst.id);
+        std::fs::create_dir_all(gd.join("mods")).unwrap();
+        std::fs::create_dir_all(gd.join("saves/w")).unwrap();
+        std::fs::write(gd.join("mods/a.jar"), b"jar").unwrap();
+        std::fs::write(gd.join("mods/b.jar.disabled"), b"x").unwrap();
+        std::fs::write(gd.join("saves/w/level.dat"), b"x").unwrap();
+        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0 };
+        let zip_path = base.join("p.zip");
+        assert_eq!(export_instance(&paths, &inst, &meta, &zip_path).unwrap(), 1);
+        assert_eq!(read_meta(&zip_path).unwrap().mc_version, "1.20.1");
+        let out = base.join("out");
+        assert_eq!(extract_pack(&zip_path, &out).unwrap(), 1);
+        assert!(out.join("mods/a.jar").exists() && !out.join("saves").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn slug_is_safe() {
+        assert_eq!(slug("Мой Pack №1!"), "мой-pack-1");
+        assert_eq!(slug("***"), "pack");
+    }
+}

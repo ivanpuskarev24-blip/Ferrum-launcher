@@ -34,6 +34,7 @@ pub enum Tab {
     Store,
     Server,
     Network,
+    Packs,
     Settings,
 }
 
@@ -81,6 +82,7 @@ pub enum Msg {
     ServerCoreVersions { core: ServerCore, mc: String, res: Result<Vec<String>, String> },
     TaskFinished(Result<String, String>),
     InstanceCreated(Result<Instance, String>),
+    PacksListed(Result<Vec<ferrum_core::packs::PackMeta>, String>),
     GameStarted { id: String, cmdline: String },
     /// Результат входа через Ely.by.
     ElyLogin(Result<ferrum_core::auth::ElyAccount, ferrum_core::auth::LoginError>),
@@ -288,6 +290,13 @@ pub struct App {
     // импорт сборок
     pub pack_path: String,
     pub pack_report: Option<ImportReport>,
+    pub packs: Vec<ferrum_core::packs::PackMeta>,
+    pub packs_loaded: bool,
+    pub packs_loading: bool,
+    pub packs_error: Option<String>,
+    pub pack_pub_inst: Option<String>,
+    pub pack_pub_name: String,
+    pub pack_pub_desc: String,
     pub store_kind: ProjectKind,
     // «Загрузить свою сборку»
     pub custom_open: bool,
@@ -515,6 +524,13 @@ impl App {
             net_join_port: 25565,
             pack_path: String::new(),
             pack_report: None,
+            packs: Vec::new(),
+            packs_loaded: false,
+            packs_loading: false,
+            packs_error: None,
+            pack_pub_inst: None,
+            pack_pub_name: String::new(),
+            pack_pub_desc: String::new(),
             store_kind: ProjectKind::Mod,
             custom_open: false,
             custom_path: String::new(),
@@ -889,6 +905,17 @@ impl App {
                 };
                 self.refresh_lists();
                 self.mods_for = None;
+            }
+            Msg::PacksListed(r) => {
+                self.packs_loading = false;
+                self.packs_loaded = true;
+                match r {
+                    Ok(v) => {
+                        self.packs = v;
+                        self.packs_error = None;
+                    }
+                    Err(e) => self.packs_error = Some(e),
+                }
             }
             Msg::InstanceCreated(r) => {
                 self.busy = self.busy.saturating_sub(1);
@@ -1385,6 +1412,7 @@ impl eframe::App for App {
                 Tab::Store => self.ui_store(ui),
                 Tab::Server => self.ui_server(ui),
                 Tab::Network => self.ui_network(ui),
+                Tab::Packs => self.ui_packs(ui),
                 Tab::Settings => self.ui_settings(ui),
             }
         });
@@ -1402,7 +1430,7 @@ impl App {
         ui.label(egui::RichText::new("Ferrum").heading().color(crate::theme::ACCENT));
         ui.small(format!("v{}", updater::current_version()));
         ui.add_space(10.0);
-        for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Network, tr("Сеть")), (Tab::Settings, tr("Настройки"))] {
+        for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Network, tr("Сеть")), (Tab::Packs, tr("Сборки авторов")), (Tab::Settings, tr("Настройки"))] {
             ui.selectable_value(&mut self.tab, t, label);
         }
     }

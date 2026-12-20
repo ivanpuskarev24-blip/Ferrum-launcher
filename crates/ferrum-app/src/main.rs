@@ -12,6 +12,7 @@ mod tray;
 mod tab_backup;
 mod tab_custom;
 mod tab_network;
+mod tab_packs;
 mod tab_play;
 mod tab_server;
 mod tab_settings;
