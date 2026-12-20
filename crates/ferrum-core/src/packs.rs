@@ -48,9 +48,10 @@ pub struct PackMeta {
     pub asset_id: u64,
 }
 
-/// Каталог настроен в этой сборке лаунчера (репозиторий, ключ чтения и ключ шифрования вшиты).
+/// Каталог настроен в этой сборке лаунчера (репозиторий и ключ шифрования вшиты; токен чтения необязателен —
+/// для публичного репозитория он только поднимает лимит запросов GitHub).
 pub fn configured() -> bool {
-    !BUILTIN_REPO.trim().is_empty() && !BUILTIN_TOKEN.trim().is_empty() && !BUILTIN_KEY.trim().is_empty()
+    !BUILTIN_REPO.trim().is_empty() && !BUILTIN_KEY.trim().is_empty()
 }
 
 fn key() -> [u8; 32] {
@@ -198,10 +199,8 @@ fn read_meta(zip_path: &Path) -> Result<PackMeta> {
 // ---------- GitHub ----------
 
 fn req(c: &reqwest::Client, m: reqwest::Method, url: &str, token: &str) -> reqwest::RequestBuilder {
-    c.request(m, url)
-        .header("Authorization", format!("Bearer {}", token.trim()))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+    let b = c.request(m, url).header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28");
+    if token.trim().is_empty() { b } else { b.header("Authorization", format!("Bearer {}", token.trim())) }
 }
 
 async fn check(resp: reqwest::Response) -> Result<Value> {
