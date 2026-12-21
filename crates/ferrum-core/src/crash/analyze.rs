@@ -631,12 +631,213 @@ fn rule_early(ctx: &CrashContext, text: &str, exit_code: Option<i32>, out: &mut 
                 0xC0000409 => ("exit-stack", tr("Игра упала (0xC0000409)"), tr("Обычно это драйвер видеокарты или оверлей. Обновите драйвер, отключите оверлеи и запустите на дискретной видеокарте.")),
                 0xC0000142 | 0xC0000135 => ("exit-dll", tr("Не загрузилась системная библиотека"), tr("Установите актуальные пакеты Microsoft Visual C++ (x64) и перезапустите компьютер.")),
                 0xC000013A | 0xC0000008 => ("exit-killed", tr("Игру закрыли извне"), tr("Процесс завершили вручную или закрылась консоль. Запустите игру через лаунчер и не закрывайте его.")),
-                137 | 0xCFFFFFFF | 0xFFFFFFFF => ("exit-oom-kill", tr("Системе не хватило памяти — процесс убит"), tr("Уменьшите память для игры (3–4 ГБ при 8 ГБ ОЗУ) и закройте браузер и другие программы.")),
+                137 => ("exit-oom-kill", tr("Системе не хватило памяти — процесс убит"), tr("Уменьшите память для игры (3–4 ГБ при 8 ГБ ОЗУ) и закройте браузер и другие программы.")),
+                0xCFFFFFFF => ("exit-hang", tr("Игра зависла или не хватило памяти (0xCFFFFFFF)"), tr("Чаще всего не хватает памяти или завис мод. Выделите больше ОЗУ (4–6 ГБ, не больше половины памяти компьютера), закройте другие программы, отключите недавние моды.")),
+                0xFFFFFFFF => ("exit-java-stop", tr("Java завершилась с ошибкой (-1)"), tr("Обычно виноваты JVM-аргументы или мод для другой версии. Очистите JVM-аргументы сборки и проверьте версии модов.")),
+                0xFFFFFFFE => ("exit-launch-failed", tr("Не удалось запустить Java (-2)"), tr("Лаунчер не смог запустить Java с этими настройками. Очистите «Путь к Java» и JVM-аргументы сборки.")),
+                0xC0000374 => ("exit-heap", tr("Повреждена память процесса (0xC0000374)"), tr("Чаще всего драйвер видеокарты или нативная библиотека мода. Обновите драйвер, отключите оверлеи и недавние моды.")),
+                0xC00000FD => ("exit-stackovf", tr("Переполнение стека (0xC00000FD)"), tr("Почти всегда конфликт модов (бесконечная рекурсия). Отключайте недавно добавленные моды по одному.")),
+                255 => ("exit-255", tr("Игра закрылась при загрузке (код 255)"), tr("Чаще всего конфликт модов или битый конфиг. Отключите недавние моды и проверьте конфиги.")),
                 1 => ("exit-1", tr("Игра закрылась с ошибкой без подробностей"), tr("Лог пустой — игра упала до старта загрузчика. Проверьте: версию Java (для 1.16 и старше нужна Java 8, для 1.17+ — 17/21), память, JVM-аргументы и недавно добавленные моды. Включите «Сохранить в файл» в логе игры и пришлите файл.")),
                 _ => ("exit-code", tf!("Игра завершилась с кодом {}", code), tr("В логе нет понятной причины. Проверьте Java, память, JVM-аргументы и недавно добавленные моды.")),
             };
             out.push(advice(id, &title, &text_));
         }
+    }
+}
+
+/// Часто встречающиеся библиотеки-моды: фрагмент имени класса → (id для проверки, slug в магазине, название).
+const LIB_CLASSES: &[(&str, &str, &str, &str)] = &[
+    ("dev/architectury", "architectury", "architectury-api", "Architectury API"),
+    ("me/shedaniel/clothconfig2", "cloth_config", "cloth-config", "Cloth Config API"),
+    ("software/bernie/geckolib", "geckolib", "geckolib", "GeckoLib"),
+    ("top/theillusivec4/curios", "curios", "curios", "Curios API"),
+    ("net/blay09/mods/balm", "balm", "balm", "Balm"),
+    ("io/wispforest/owo", "owo", "owo-lib", "owo-lib"),
+    ("fuzs/puzzleslib", "puzzleslib", "puzzles-lib", "Puzzles Lib"),
+    ("dev/kosmx/playeranim", "playeranimator", "playeranimator", "Player Animation Library"),
+    ("mod/azure/azurelib", "azurelib", "azurelib", "AzureLib"),
+    ("org/ladysnake/cca", "cardinal-components", "cardinal-components-api", "Cardinal Components API"),
+    ("dev/onyxstudios/cca", "cardinal-components", "cardinal-components-api", "Cardinal Components API"),
+    ("eu/midnightdust/lib", "midnightlib", "midnightlib", "MidnightLib"),
+    ("com/supermartijn642/core", "supermartijn642corelib", "supermartijn642s-core-lib", "SuperMartijn642's Core Lib"),
+    ("net/darkhax/bookshelf", "bookshelf", "bookshelf", "Bookshelf"),
+    ("terrablender", "terrablender", "terrablender", "TerraBlender"),
+    ("com/mrcrayfish/framework", "framework", "framework", "Framework"),
+    ("net/mehvahdjukaar/moonlight", "moonlight", "moonlight", "Moonlight Lib"),
+    ("fuzs/forgeconfigapiport", "forgeconfigapiport", "forge-config-api-port", "Forge Config API Port"),
+    ("com/teamresourceful/resourcefullib", "resourcefullib", "resourceful-lib", "Resourceful Lib"),
+    ("com/teamresourceful/resourcefulconfig", "resourcefulconfig", "resourceful-config", "Resourceful Config"),
+    ("com/github/alexthe666/citadel", "citadel", "citadel", "Citadel"),
+    ("link/infra/indium", "indium", "indium", "Indium"),
+];
+
+/// Частые и редкие причины вылетов по сигнатурам в логе (по материалам баз сбоев Modrinth, Fabric, Forge, Mojang).
+fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
+    let norm = text.replace('.', "/");
+    let fabricish = matches!(ctx.loader, crate::loaders::Loader::Fabric | crate::loaders::Loader::Quilt);
+
+    // --- не хватает библиотеки: NoClassDefFoundError / ClassNotFoundException / Could not load super class ---
+    let mut missing_done: Vec<&str> = Vec::new();
+    for c in re!(r"(?:NoClassDefFoundError|ClassNotFoundException|Could not load super class|Error loading class)[:\s]+([\w/.$]+)").captures_iter(&norm) {
+        let class = c[1].to_lowercase();
+        for (needle, id, slug, name) in LIB_CLASSES {
+            if class.contains(&needle.to_lowercase()) && !installed(ctx, id) && !missing_done.contains(slug) {
+                missing_done.push(slug);
+                let by = suspects(text, &ctx.mods).first().and_then(|(m, _)| m.mod_id.clone());
+                out.push(finding(
+                    "missing-lib",
+                    tf!("Не хватает библиотеки: {}", name),
+                    tf!("Игре нужен мод «{}» (не найден класс {}). Установите его — лаунчер найдёт нужную версию.", name, &c[1]),
+                    Confidence::High,
+                    vec![Action::InstallDependency { mod_id: slug.to_string(), required_by: by }],
+                ));
+            }
+        }
+        if class.starts_with("kotlin/") && !installed(ctx, "kotlinforforge") && !installed(ctx, "fabric-language-kotlin") && !missing_done.contains(&"kotlin") {
+            missing_done.push("kotlin");
+            let (slug, name) = if fabricish { ("fabric-language-kotlin", "Fabric Language Kotlin") } else { ("kotlin-for-forge", "Kotlin for Forge") };
+            out.push(finding(
+                "missing-lib",
+                tf!("Не хватает библиотеки: {}", name),
+                tf!("Моду нужен Kotlin: установите «{}».", name),
+                Confidence::High,
+                vec![Action::InstallDependency { mod_id: slug.to_string(), required_by: None }],
+            ));
+        }
+        if class.starts_with("net/fabricmc/fabric/api") && fabricish && !installed(ctx, "fabric-api") && !installed(ctx, "fabric") && !missing_done.contains(&"fabric-api") {
+            missing_done.push("fabric-api");
+            out.push(finding(
+                "missing-lib",
+                tf!("Не хватает библиотеки: {}", "Fabric API"),
+                tr("Для Fabric-модов почти всегда нужен Fabric API."),
+                Confidence::High,
+                vec![Action::InstallDependency { mod_id: "fabric-api".into(), required_by: None }],
+            ));
+        }
+    }
+    if text.contains("The Fabric Rendering API is not available") || text.contains("Renderer.meshBuilder()") {
+        if !installed(ctx, "indium") {
+            out.push(finding(
+                "need-indium",
+                tr("С Sodium нужен Indium"),
+                tr("Мод использует Fabric Rendering API, который при Sodium работает только с Indium."),
+                Confidence::High,
+                vec![Action::InstallDependency { mod_id: "indium".into(), required_by: None }],
+            ));
+        }
+    }
+    for c in re!(r"Mod '([\w.\-]+)' is not available!|Mod with id ([\w.\-]+) not found in ModList").captures_iter(text) {
+        let id = c.get(1).or(c.get(2)).map(|m| m.as_str()).unwrap_or("").to_string();
+        if !id.is_empty() && !installed(ctx, &id) {
+            out.push(finding(
+                "missing-mod-id",
+                tf!("Не установлен мод «{}»", id),
+                tf!("Другой мод ссылается на «{}», которого нет в сборке.", id),
+                Confidence::Medium,
+                vec![Action::InstallDependency { mod_id: id.clone(), required_by: None }],
+            ));
+        }
+    }
+
+    // --- мод собран под другую версию другого мода / игры ---
+    if re!(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|IncompatibleClassChangeError|AbstractMethodError)").is_match(text) {
+        let s = suspects(text, &ctx.mods);
+        let names: Vec<String> = s.iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
+        let who = if names.is_empty() { String::new() } else { tf!(" Подозреваемые: {}.", names.join(", ")) };
+        out.push(finding(
+            "version-mismatch",
+            tr("Моды несовместимы по версиям"),
+            tf!("Один мод вызывает код другого мода (или игры), которого в этой версии нет — их версии не подходят друг к другу. Обновите оба мода до свежих версий под вашу версию игры или уберите один.{}", who),
+            Confidence::Medium,
+            vec![],
+        ));
+    }
+    if re!(r"InvalidMixinException[^\n]*was not located in the target class|Critical injection failure|InjectionError").is_match(text) {
+        let names: Vec<String> = suspects(text, &ctx.mods).iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
+        if !names.is_empty() && !out.iter().any(|f| f.id == "mixin") {
+            out.push(advice(
+                "mixin-conflict",
+                &tr("Два мода не ужились (Mixin)"),
+                &tf!("Мод изменяет код, который уже изменил другой. Подозреваемые: {}. Обновите их или отключите по одному.", names.join(", ")),
+            ));
+        }
+    }
+
+    // --- известные ошибки с готовым решением ---
+    if re!(r"Invalid id \d+ - maximum id range exceeded").is_match(text) {
+        out.push(advice("id-range", &tr("Слишком много блоков (лимит ID)"), &tr("В старой версии игры закончились ID блоков/предметов. Установите мод NotEnoughIDs (или REID для 1.12) либо уберите часть модов с блоками.")));
+    }
+    if text.contains("Payload may not be larger than 1048576 bytes") {
+        out.push(advice("payload-size", &tr("Слишком большой пакет данных"), &tr("Установите мод Packet Fixer или уберите моды, которые отправляют огромные данные (большие NBT, книги).")));
+    }
+    if text.contains("Feature order cycle found") {
+        out.push(advice("feature-cycle", &tr("Цикл порядка генерации (Feature order cycle)"), &tr("Два мода добавляют генерацию в несовместимом порядке. Установите мод Feature Recycler или уберите один из модов, названных в логе после «involved sources».")));
+    }
+    if re!(r"Registry Object not present|Unknown registry key in ResourceKey|Unbound values in registry").is_match(text) {
+        out.push(advice("registry", &tr("Не хватает записи в реестре"), &tr("Предмет или блок из мода, которого нет (или чья версия другая). Проверьте, что набор модов одинаковый на клиенте и сервере, и что обновлены все зависимости.")));
+    }
+    if re!(r"Mismatched mod channel|Incompatible FML modded server|Incompatible mod set|This server requires|channel list|Registry mismatch|mods? are missing on the client|Mod rejections").is_match(text) {
+        out.push(advice("mods-mismatch", &tr("Моды клиента и сервера не совпадают"), &tr("Список и версии модов у вас и на сервере различаются. Установите те же моды тех же версий (лучше всей сборкой от владельца сервера).")));
+    }
+    if re!(r"ResourceLocationException: Non \[a-z0-9/\._-\] character").is_match(text) {
+        out.push(advice("locale-i", &tr("Проблема турецкой/нестандартной локали"), &tr("Добавьте в JVM-аргументы сборки «-Duser.language=en» (и «-Duser.country=US») — иначе мод ломается на точечной «i».")));
+    }
+    if re!(r"JsonSyntaxException: Expected a JsonArray but was a JsonObject").is_match(text) && re!(r"banned-(ips|players)").is_match(text) {
+        out.push(advice("banned-json", &tr("Испорчен список банов сервера"), &tr("Удалите файлы banned-ips.json и banned-players.json в папке сервера, если в них только «{}».")));
+    }
+    if re!(r"Data error \(cyclic redundancy check\)|invalid distance too far back|invalid stored block").is_match(text) {
+        out.push(advice("crc", &tr("Повреждён файл (ошибка контрольной суммы)"), &tr("Один из jar-файлов скачан с ошибкой или диск сбоит. Перекачайте моды (кнопка обновления) и проверьте диск.")));
+    }
+    if re!(r"Cannot get config value before config is loaded|Cowardly refusing to send event|Failed to load registries due to above errors|Mod Loading has failed").is_match(text) && out.is_empty() {
+        let names: Vec<String> = suspects(text, &ctx.mods).iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
+        out.push(advice(
+            "knock-on",
+            &tr("Это следствие, причина выше в логе"),
+            &(tr("Эта ошибка вторична: ищите самую первую ошибку (Exception caught during firing event, Failed to create mod instance, FATAL) выше по логу.") + &if names.is_empty() { String::new() } else { tf!(" Подозреваемые: {}.", names.join(", ")) }),
+        ));
+    }
+    if text.contains("StackOverflowError") {
+        out.push(advice("stack-overflow", &tr("Бесконечная рекурсия (StackOverflowError)"), &tr("Обычно два мода вызывают друг друга по кругу. Посмотрите повторяющиеся строки стека и отключите названные там моды; можно добавить в JVM-аргументы -Xss4M.")));
+    }
+    if text.contains("ConcurrentModificationException") {
+        out.push(advice("cme", &tr("Одновременное изменение данных (ConcurrentModificationException)"), &tr("Ошибка в одном из модов из стека. Обновите моды или отключайте по одному (метод половинного деления).")));
+    }
+
+    // --- память ---
+    if re!(r"OutOfMemoryError: (Metaspace|Compressed class space)").is_match(text) {
+        out.push(advice("oom-metaspace", &tr("Не хватает памяти для классов (Metaspace)"), &tr("Слишком много модов для настроек JVM. Добавьте в JVM-аргументы «-XX:MaxMetaspaceSize=512m» или увеличьте память.")));
+    }
+    if re!(r"OutOfMemoryError: (Direct buffer memory|unable to create (new )?native thread)").is_match(text) {
+        out.push(advice("oom-native", &tr("Не хватает системной памяти (не кучи)"), &tr("Закройте другие программы и не выделяйте игре больше половины ОЗУ: часть памяти нужна системе и видеодрайверу.")));
+    }
+
+    // --- графика и звук ---
+    if re!(r"GLFW error 65543|GLFW_VERSION_UNAVAILABLE").is_match(text) {
+        out.push(advice("glfw-version", &tr("Видеокарта не поддерживает нужную версию OpenGL"), &tr("Обновите драйвер видеокарты. Запуск через удалённый рабочий стол, виртуалку или старый драйвер Intel не поддерживается.")));
+    }
+    if re!(r"GLFW error 6554[45]|GLFW_PLATFORM_ERROR").is_match(text) {
+        out.push(advice("glfw-platform", &tr("Не удалось создать окно игры"), &tr("Отключите оверлеи (Steam, Discord, NVIDIA), обновите драйвер и перезапустите компьютер.")));
+    }
+    if re!(r"(?i)OpenGL error: 1282|GL_INVALID_OPERATION|Failed to compile shader|Error compiling shader|shader compilation failed").is_match(text) {
+        out.push(advice("shader", &tr("Ошибка шейдеров/OpenGL"), &tr("Отключите шейдерпак и обновите Iris/Oculus/Embeddium; проверьте драйвер видеокарты и запуск на дискретной карте.")));
+    }
+    if re!(r"(?i)No OpenAL (library|device)|Failed to initialize OpenAL|AL lib: .* Could not open|Unable to initialize OpenAL|OpenALException").is_match(text) {
+        out.push(advice("openal", &tr("Проблема со звуком (OpenAL)"), &tr("Подключите звуковое устройство (колонки/наушники), выберите его по умолчанию в Windows и обновите аудиодрайвер. Старые версии игры без звука не запускаются.")));
+    }
+    if re!(r"dynamic link library \(DLL\) initialization routine failed|The specified module could not be found").is_match(text) {
+        out.push(advice("dll-init", &tr("Не загрузилась библиотека DLL"), &tr("Установите актуальные Microsoft Visual C++ (x64) и обновите драйвер видеокарты, затем перезапустите компьютер.")));
+    }
+
+    // --- файлы, сеть, мир ---
+    if re!(r"(?i)being used by another process|used by another process|The process cannot access the file|Файл.*используется другим процессом").is_match(text) {
+        out.push(advice("file-locked", &tr("Файл занят другой программой"), &tr("Закройте другую копию игры или лаунчера и антивирус, проверяющий файлы, и запустите снова.")));
+    }
+    if re!(r"(?i)SSLHandshakeException|PKIX path building failed|unable to find valid certification path").is_match(text) {
+        out.push(advice("ssl-cert", &tr("Ошибка сертификатов (старая Java)"), &tr("Старая Java не доверяет сертификатам Mojang. Укажите свежую Java (8u321+ / 17+) или очистите «Путь к Java» — лаунчер подберёт сам.")));
+    }
+    if re!(r"(?i)Failed to load level|Exception reading .*level\.dat|Error loading world|Failed to read level data|level\.dat.*(corrupt|EOF)").is_match(text) {
+        out.push(advice("world-corrupt", &tr("Мир не открывается (повреждён level.dat)"), &tr("Восстановите мир из резервной копии (вкладка «Резервные копии миров»). Рядом с level.dat может лежать level.dat_old — переименуйте его в level.dat.")));
     }
 }
 
@@ -697,6 +898,7 @@ pub fn analyze(ctx: &CrashContext, input: &CrashInput) -> RepairPlan {
     rule_corrupt_jar(ctx, &text, &mut out);
     rule_gpu_and_native(&text, &mut out);
     rule_early(ctx, &text, input.exit_code, &mut out);
+    rule_extra(ctx, &text, &mut out);
     rule_server_misc(ctx, &text, &mut out);
     static_checks(ctx, &mut out);
     rule_known_conflicts(ctx, &mut out);
@@ -878,5 +1080,25 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         let c2 = ctx(GameSide::Client, vec![m]);
         let p = analyze(&c2, &input("net.minecraftforge.fml.loading.moddiscovery.InvalidModFileException: Invalid mod file found C:\\mods\\bad-mod.jar: Missing mods.toml"));
         assert!(p.findings.iter().any(|f| f.id == "wrong-loader-mod"));
+    }
+
+    #[test]
+    fn extra_signatures_are_recognized() {
+        let c = ctx(GameSide::Client, vec![]);
+        let ids = |log: &str| analyze(&c, &input(log)).findings.into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert!(ids("Caused by: java.lang.NoClassDefFoundError: dev/architectury/platform/Platform").contains(&"missing-lib"));
+        assert!(ids("java.lang.ClassNotFoundException: software.bernie.geckolib.GeckoLib").contains(&"missing-lib"));
+        assert!(ids("java.lang.NoSuchMethodError: foo.Bar.baz()V").contains(&"version-mismatch"));
+        assert!(ids("Invalid id 4096 - maximum id range exceeded").contains(&"id-range"));
+        assert!(ids("Payload may not be larger than 1048576 bytes").contains(&"payload-size"));
+        assert!(ids("java.lang.OutOfMemoryError: Metaspace").contains(&"oom-metaspace"));
+        assert!(ids("GLFW error 65543: WGL: The driver does not appear to support OpenGL").contains(&"glfw-version"));
+        assert!(ids("java.lang.IllegalStateException: Failed to initialize OpenAL").contains(&"openal"));
+        assert!(ids("javax.net.ssl.SSLHandshakeException: PKIX path building failed").contains(&"ssl-cert"));
+        let mut i = input("");
+        i.exit_code = Some(0xC0000374u32 as i32);
+        assert!(analyze(&c, &i).findings.iter().any(|f| f.id == "exit-heap"));
+        i.exit_code = Some(-805306369);
+        assert!(analyze(&c, &i).findings.iter().any(|f| f.id == "exit-hang"));
     }
 }
