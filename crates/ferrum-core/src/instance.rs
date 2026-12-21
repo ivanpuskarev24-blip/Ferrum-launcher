@@ -35,6 +35,11 @@ pub struct Instance {
     /// Ручные настройки стороны мода: имя файла → сторона.
     #[serde(default)]
     pub mod_overrides: HashMap<String, Side>,
+    /// Если сборка поставлена из каталога авторских сборок: её id и время выпуска установленной версии.
+    #[serde(default)]
+    pub pack_id: Option<String>,
+    #[serde(default)]
+    pub pack_updated: u64,
 }
 
 pub fn instance_dir(paths: &Paths, id: &str) -> PathBuf {
@@ -170,6 +175,8 @@ pub fn create(
         fullscreen: false,
         created: now_secs(),
         mod_overrides: HashMap::new(),
+        pack_id: None,
+        pack_updated: 0,
     };
     std::fs::create_dir_all(mods_dir(paths, &id))?;
     save(paths, &inst)?;

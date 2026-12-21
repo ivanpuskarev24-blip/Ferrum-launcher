@@ -226,4 +226,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Только клиентские, на сервер не пойдут ({}): {}{}", "Client-only, will not go to the server ({}): {}{}"),
     ("Указанная Java не запускается: {}. Очистите «Путь к Java» в настройках.", "The configured Java does not start: {}. Clear the Java path in settings."),
     ("ядро {} не поддерживает моды", "core {} does not support mods"),
+    ("Обновление сборки", "Updating pack"),
+    ("эта сборка поставлена не из каталога", "this pack was not installed from the catalog"),
+    ("автор перевёл сборку на другую версию игры или загрузчик — поставьте её заново", "the author moved the pack to another game version or loader — install it again"),
 ];

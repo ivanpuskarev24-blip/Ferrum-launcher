@@ -89,6 +89,8 @@ mod tests {
             fullscreen: false,
             created: 0,
             mod_overrides: Default::default(),
+            pack_id: None,
+            pack_updated: 0,
         };
         let mods = instance::mods_dir(&paths, &inst.id);
         std::fs::create_dir_all(&mods).unwrap();

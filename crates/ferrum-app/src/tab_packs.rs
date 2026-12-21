@@ -6,7 +6,7 @@ use ferrum_core::packs;
 use ferrum_core::tf;
 
 impl App {
-    fn load_packs(&mut self) {
+    pub fn load_packs(&mut self) {
         if self.packs_loading {
             return;
         }
@@ -41,6 +41,7 @@ impl App {
             ui.colored_label(theme::BAD, tf!("Каталог недоступен: {}", e));
         }
         let mut install: Option<packs::PackMeta> = None;
+        let mut update: Option<(ferrum_core::instance::Instance, packs::PackMeta)> = None;
         egui::ScrollArea::vertical().id_salt("packs_list").max_height(ui.available_height() - 230.0).show(ui, |ui| {
             if self.packs.is_empty() && self.packs_loaded && self.packs_error.is_none() {
                 ui.weak(tr("Пока в каталоге нет сборок"));
@@ -55,12 +56,34 @@ impl App {
                     if !m.description.is_empty() {
                         ui.label(&m.description);
                     }
-                    if ui.add_enabled(idle, egui::Button::new(tr("Скачать и установить"))).clicked() {
-                        install = Some(m.clone());
+                    let have = self.instances.iter().find(|i| i.pack_id.as_deref() == Some(m.id.as_str()));
+                    match have {
+                        Some(i) if m.updated > i.pack_updated => {
+                            ui.colored_label(theme::WARN, tf!("Есть новая версия сборки (у вас установлена «{}»)", i.name));
+                            if ui.add_enabled(idle && self.game_running.is_none(), egui::Button::new(tr("Обновить сборку"))).on_hover_text(tr("Моды и конфиги заменятся новыми, миры и настройки игры останутся. Перед этим сохраняется снимок модов.")).clicked() {
+                                update = Some((i.clone(), m.clone()));
+                            }
+                        }
+                        Some(i) => {
+                            ui.weak(tf!("Установлена как «{}» — это последняя версия", i.name));
+                        }
+                        None => {
+                            if ui.add_enabled(idle, egui::Button::new(tr("Скачать и установить"))).clicked() {
+                                install = Some(m.clone());
+                            }
+                        }
                     }
                 });
             }
         });
+        if let Some((inst, m)) = update {
+            self.begin(tf!("Обновление сборки «{}»", m.name));
+            let (core, p, n) = (self.core.clone(), self.progress.clone(), self.notifier());
+            self.rt.spawn(async move {
+                let res = packs::update(&core, &inst, &m, &p).await.map(|i| tf!("Сборка «{}» обновлена", i.name)).map_err(|e| format!("{e:#}"));
+                n.send(Msg::TaskFinished(res));
+            });
+        }
         if let Some(m) = install {
             self.begin(tf!("Установка сборки «{}»", m.name));
             let (core, p, n) = (self.core.clone(), self.progress.clone(), self.notifier());

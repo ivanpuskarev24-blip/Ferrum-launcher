@@ -197,6 +197,7 @@ pub struct App {
     pub mods: Vec<ModRow>,
     pub mods_for: Option<String>,
     pub game_running: Option<String>,
+    pub packs_boot: bool,
     pub bisect: Option<ferrum_core::bisect::Bisect>,
     pub bisect_inst: Option<String>,
     pub game_started_at: Option<std::time::Instant>,
@@ -458,6 +459,7 @@ impl App {
             mods: vec![],
             mods_for: None,
             game_running: None,
+            packs_boot: false,
             bisect: None,
             bisect_inst: None,
             game_started_at: None,
@@ -712,6 +714,8 @@ impl App {
                 fullscreen: false,
                 created: 0,
                 mod_overrides: Default::default(),
+            pack_id: None,
+            pack_updated: 0,
             };
             self.instances = vec![inst];
             self.sel_inst = Some("demo".into());
@@ -943,6 +947,9 @@ impl App {
                 self.packs_loaded = true;
                 match r {
                     Ok(v) => {
+                        if let Some(m) = v.iter().find(|m| self.instances.iter().any(|i| i.pack_id.as_deref() == Some(m.id.as_str()) && m.updated > i.pack_updated)) {
+                            self.status = tf!("Вышло обновление сборки «{}» — вкладка «Сборки авторов»", m.name);
+                        }
                         self.packs = v;
                         self.packs_error = None;
                     }
@@ -1054,6 +1061,13 @@ impl App {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 self.status = tf!("Игра закрыта (код {})", code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()));
+                if self.core.config.auto_backup {
+                    let (paths, bid, keep) = (self.core.paths.clone(), id.clone(), self.core.config.backup_keep.max(1) as usize);
+                    self.rt.spawn_blocking(move || {
+                        let dest = ferrum_core::backup::backups_dir(&paths, &format!("inst-{bid}"));
+                        let _ = ferrum_core::backup::auto_backup(&dest, &ferrum_core::backup::instance_sources(&paths, &bid), keep);
+                    });
+                }
                 if self.core.config.share_options {
                     if let Some(inst) = self.instances.iter().find(|i| i.id == id) {
                         let gd = ferrum_core::instance::game_dir(&self.core.paths, &inst.id);
@@ -1439,6 +1453,12 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_messages();
+        if !self.packs_boot {
+            self.packs_boot = true;
+            if ferrum_core::packs::configured() && !self.packs_loaded && !self.packs_loading {
+                self.load_packs();
+            }
+        }
         egui::Panel::left("nav").exact_size(150.0).show(ui, |ui| self.ui_nav(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.ui_status(ui));
         egui::CentralPanel::default().show(ui, |ui| {

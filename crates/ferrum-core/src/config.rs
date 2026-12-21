@@ -43,6 +43,8 @@ pub struct Config {
     pub proxy_url: String,
     /// Зеркало BMCLAPI для файлов Mojang/Forge/Fabric: "off", "fallback" (если основной сервер не отвечает) или "prefer" (сначала зеркало).
     pub mirror_mode: String,
+    /// Версия формата настроек (для одноразовых миграций значений по умолчанию).
+    pub rev: u32,
 }
 
 /// Модель Gemini по умолчанию. Старые gemini-2.0/2.5-flash закрыты для новых пользователей (ответ 404).
@@ -64,7 +66,7 @@ impl Default for Config {
             show_snapshots: false,
             store_tiles: false,
             minimize_on_game: true,
-            auto_backup: false,
+            auto_backup: true,
             server_autorestart: false,
             backup_keep: 5,
             language: "ru".into(),
@@ -76,6 +78,7 @@ impl Default for Config {
             packs_token: String::new(),
             proxy_url: String::new(),
             mirror_mode: "fallback".into(),
+            rev: 2,
         }
     }
 }
@@ -104,6 +107,11 @@ impl Config {
         // Сохранённая устаревшая модель по умолчанию → новая (свою нестандартную не трогаем).
         if matches!(c.gemini_model.trim(), "" | "gemini-2.5-flash" | "gemini-2.0-flash" | "gemini-1.5-flash") {
             c.gemini_model = DEFAULT_GEMINI_MODEL.into();
+        }
+        // Одноразово: автокопии миров теперь включены по умолчанию (раньше были выключены).
+        if c.rev < 2 {
+            c.auto_backup = true;
+            c.rev = 2;
         }
         c
     }

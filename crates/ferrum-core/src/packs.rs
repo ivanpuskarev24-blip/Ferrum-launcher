@@ -254,8 +254,8 @@ pub async fn list(c: &reqwest::Client) -> Result<Vec<PackMeta>> {
     Ok(out)
 }
 
-/// Скачивает, расшифровывает и устанавливает сборку из каталога.
-pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<Instance> {
+/// Скачивает и расшифровывает сборку из каталога; возвращает путь к zip и описание внутри него.
+async fn fetch_pack(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<(std::path::PathBuf, PackMeta)> {
     let tmp = core.paths.cache_dir().join("packs");
     std::fs::create_dir_all(&tmp)?;
     let (enc, zip_path) = (tmp.join(format!("{}.fpack", meta.id)), tmp.join(format!("{}.zip", meta.id)));
@@ -285,14 +285,59 @@ pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result
     p.set_label(&tr("Распаковка сборки"));
     let (e2, z2) = (enc.clone(), zip_path.clone());
     tokio::task::spawn_blocking(move || decrypt_file(&e2, &z2, &key())).await??;
+    let _ = std::fs::remove_file(&enc);
     let z3 = zip_path.clone();
     let inner = tokio::task::spawn_blocking(move || read_meta(&z3)).await??;
-    let inst = core.create_instance(&meta.name, &inner.mc_version, inner.loader, inner.loader_version.clone(), p).await?;
+    Ok((zip_path, inner))
+}
+
+/// Скачивает, расшифровывает и устанавливает сборку из каталога.
+pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<Instance> {
+    let (zip_path, inner) = fetch_pack(core, meta, p).await?;
+    let mut inst = core.create_instance(&meta.name, &inner.mc_version, inner.loader, inner.loader_version.clone(), p).await?;
     let gd = instance::game_dir(&core.paths, &inst.id);
     let z4 = zip_path.clone();
     tokio::task::spawn_blocking(move || extract_pack(&z4, &gd)).await??;
-    let _ = std::fs::remove_file(&enc);
     let _ = std::fs::remove_file(&zip_path);
+    inst.pack_id = Some(meta.id.clone());
+    inst.pack_updated = meta.updated;
+    instance::save(&core.paths, &inst)?;
+    Ok(inst)
+}
+
+/// Обновляет уже установленную сборку до версии из каталога: моды и конфиги заменяются, миры и настройки игры не трогаются.
+/// Перед заменой делается снимок папки модов (кнопка «Откат модов»).
+pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedProgress) -> Result<Instance> {
+    if inst.pack_id.as_deref() != Some(meta.id.as_str()) {
+        bail!("{}", tr("эта сборка поставлена не из каталога"));
+    }
+    let (zip_path, inner) = fetch_pack(core, meta, p).await?;
+    if inner.mc_version != inst.mc_version || inner.loader != inst.loader {
+        let _ = std::fs::remove_file(&zip_path);
+        bail!("{}", tr("автор перевёл сборку на другую версию игры или загрузчик — поставьте её заново"));
+    }
+    p.set_label(&tr("Обновление сборки"));
+    let (paths, id) = (core.paths.clone(), inst.id.clone());
+    let z = zip_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let dest = crate::backup::backups_dir(&paths, &format!("mods-{id}"));
+        let _ = crate::backup::create_backup(&dest, "before-pack-update", &crate::backup::mods_sources(&paths, &id));
+        crate::backup::prune(&dest, 5);
+        let gd = instance::game_dir(&paths, &id);
+        for e in std::fs::read_dir(instance::mods_dir(&paths, &id))?.flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if n.ends_with(".jar") || n.ends_with(".jar.disabled") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        extract_pack(&z, &gd)?;
+        Ok(())
+    })
+    .await??;
+    let _ = std::fs::remove_file(&zip_path);
+    let mut inst = inst.clone();
+    inst.pack_updated = meta.updated;
+    instance::save(&core.paths, &inst)?;
     Ok(inst)
 }
 
@@ -300,6 +345,28 @@ fn slug(name: &str) -> String {
     let s: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
     let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
     if s.is_empty() { "pack".into() } else { s }
+}
+
+async fn create_release(c: &reqwest::Client, repo: &str, token: &str, tag: &str, name: &str, body: &str) -> Result<reqwest::Response> {
+    Ok(req(c, reqwest::Method::POST, &format!("https://api.github.com/repos/{repo}/releases"), token)
+        .json(&serde_json::json!({"tag_name": tag, "name": name, "body": body, "draft": false, "prerelease": false}))
+        .send()
+        .await?)
+}
+
+/// Создаёт в пустом репозитории первый файл (README), чтобы в нём можно было публиковать релизы.
+async fn init_repo(c: &reqwest::Client, repo: &str, token: &str) -> Result<()> {
+    use base64::Engine;
+    let content = base64::engine::general_purpose::STANDARD.encode("# Ferrum packs\n\nКаталог авторских сборок Ferrum Launcher.\n");
+    let resp = req(c, reqwest::Method::PUT, &format!("https://api.github.com/repos/{repo}/contents/README.md"), token)
+        .json(&serde_json::json!({"message": "Initial commit", "content": content}))
+        .send()
+        .await?;
+    // 422 «sha wasn't supplied»: файл уже есть — значит, репозиторий не пуст, и этого достаточно
+    if resp.status().as_u16() == 422 {
+        return Ok(());
+    }
+    check(resp).await.map(|_| ())
 }
 
 /// Публикует сборку автора (нужен токен GitHub с правом записи в репозиторий каталога).
@@ -343,13 +410,13 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
     let c = &core.http;
     let existing = req(c, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"), token).send().await?;
     let rel: Value = if existing.status().as_u16() == 404 {
-        check(
-            req(c, reqwest::Method::POST, &format!("https://api.github.com/repos/{repo}/releases"), token)
-                .json(&serde_json::json!({"tag_name": tag, "name": name, "body": body, "draft": false, "prerelease": false}))
-                .send()
-                .await?,
-        )
-        .await?
+        let mut resp = create_release(c, repo, token, &tag, &name, &body).await?;
+        if resp.status().as_u16() == 422 {
+            // репозиторий пуст: у него нет ни одного коммита, и релизу не на что опереться — создаём первый файл сами
+            init_repo(c, repo, token).await?;
+            resp = create_release(c, repo, token, &tag, &name, &body).await?;
+        }
+        check(resp).await?
     } else {
         let r = check(existing).await?;
         let rid = r["id"].as_u64().unwrap_or(0);
