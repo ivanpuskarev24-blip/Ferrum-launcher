@@ -1,6 +1,7 @@
 //! Ferrum core — вся логика лаунчера без GUI.
 pub mod auth;
 pub mod backup;
+pub mod bisect;
 pub mod config;
 pub mod crash;
 pub mod custom_pack;

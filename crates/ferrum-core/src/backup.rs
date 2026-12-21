@@ -41,6 +41,11 @@ pub fn server_sources(paths: &Paths, id: &str) -> Sources {
     [level.clone(), format!("{level}_nether"), format!("{level}_the_end")].into_iter().map(|n| (n.clone(), data.join(&n))).collect()
 }
 
+/// Снимок папки модов сборки (для отката после неудачного обновления).
+pub fn mods_sources(paths: &Paths, id: &str) -> Sources {
+    vec![("mods".into(), instance::mods_dir(paths, id))]
+}
+
 /// Корень, относительно которого лежат папки из `Sources` (куда распаковывать при восстановлении).
 pub fn instance_root(paths: &Paths, id: &str) -> PathBuf {
     instance::game_dir(paths, id)
@@ -132,7 +137,9 @@ pub fn create_backup(dest_dir: &Path, label: &str, sources: &Sources) -> Result<
     let part = path.with_extension("part");
     let result = (|| -> Result<()> {
         let mut zw = ZipWriter::new(File::create(&part)?);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).large_file(true);
+        // jar-файлы уже сжаты: снимок папки модов пишем без сжатия — это в разы быстрее
+        let method = if present.iter().all(|(n, _)| n == "mods") { CompressionMethod::Stored } else { CompressionMethod::Deflated };
+        let opts = SimpleFileOptions::default().compression_method(method).large_file(true);
         for (name, root) in &present {
             let mut files = Vec::new();
             walk_files(root, &mut files);
@@ -316,5 +323,21 @@ mod tests {
         let s = server_sources(&paths, "s1");
         assert_eq!(s.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["Мир", "Мир_nether", "Мир_the_end"]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn mods_snapshot_roundtrip() {
+        let base = tmp("modsnap");
+        let game = base.join("game");
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::write(game.join("mods/a.jar"), b"old").unwrap();
+        let src: Sources = vec![("mods".into(), game.join("mods"))];
+        let b = create_backup(&base.join("dest"), "before-update", &src).unwrap();
+        fs::write(game.join("mods/a.jar"), b"new").unwrap();
+        fs::write(game.join("mods/b.jar"), b"extra").unwrap();
+        restore_backup(&b.path, &game, &base.join("dest"), &src).unwrap();
+        assert_eq!(fs::read(game.join("mods/a.jar")).unwrap(), b"old");
+        assert!(!game.join("mods/b.jar").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 }

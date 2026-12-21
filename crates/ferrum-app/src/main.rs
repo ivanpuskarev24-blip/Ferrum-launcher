@@ -10,6 +10,7 @@ mod richtext_ui;
 #[cfg(windows)]
 mod tray;
 mod tab_backup;
+mod tab_bisect;
 mod tab_custom;
 mod tab_friends;
 mod tab_network;

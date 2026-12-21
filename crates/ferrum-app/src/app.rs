@@ -197,6 +197,8 @@ pub struct App {
     pub mods: Vec<ModRow>,
     pub mods_for: Option<String>,
     pub game_running: Option<String>,
+    pub bisect: Option<ferrum_core::bisect::Bisect>,
+    pub bisect_inst: Option<String>,
     pub game_started_at: Option<std::time::Instant>,
     pub game_log: VecDeque<String>,
     pub confirm_delete: bool,
@@ -456,6 +458,8 @@ impl App {
             mods: vec![],
             mods_for: None,
             game_running: None,
+            bisect: None,
+            bisect_inst: None,
             game_started_at: None,
             game_log: VecDeque::new(),
             confirm_delete: false,
@@ -1460,6 +1464,7 @@ impl eframe::App for App {
         self.ui_doctor(&ctx);
         self.ui_custom_dialog(&ctx);
         self.ui_pack_report(&ctx);
+        self.ui_bisect(&ctx);
     }
 }
 

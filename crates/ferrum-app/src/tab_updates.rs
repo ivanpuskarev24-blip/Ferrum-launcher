@@ -56,7 +56,7 @@ impl App {
 
     pub fn content_busy(&self, scope: &str) -> bool {
         match scope.split_once(':') {
-            Some(("i", _)) => self.game_running.is_some(),
+            Some(("i", _)) | Some(("m", _)) => self.game_running.is_some(),
             Some((_, id)) => self.server_running.as_deref() == Some(id),
             _ => false,
         }
@@ -102,7 +102,18 @@ impl App {
         }
         self.begin(tr("Обновление"));
         let (store, p, n, scope) = (self.core.store(), self.progress.clone(), self.notifier(), scope.to_string());
+        let paths = self.core.paths.clone();
         self.rt.spawn(async move {
+            // снимок модов перед обновлением: если что-то сломается — откат одной кнопкой
+            if let Some(id) = scope.strip_prefix("i:").map(|s| s.to_string()) {
+                p.set_label(&tr("Снимок модов перед обновлением"));
+                let _ = tokio::task::spawn_blocking(move || {
+                    let dest = ferrum_core::backup::backups_dir(&paths, &format!("mods-{id}"));
+                    let _ = ferrum_core::backup::create_backup(&dest, "before-update", &ferrum_core::backup::mods_sources(&paths, &id));
+                    ferrum_core::backup::prune(&dest, 5);
+                })
+                .await;
+            }
             let (mut done, mut errors, mut manual) = (Vec::new(), Vec::new(), Vec::new());
             let total = items.len();
             for (idx, it) in items.iter().enumerate() {

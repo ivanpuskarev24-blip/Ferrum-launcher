@@ -29,6 +29,7 @@ impl App {
         let paths = &self.core.paths;
         Some(match what {
             "i" => BackupScope { dest: backup::backups_dir(paths, &format!("inst-{id}")), sources: backup::instance_sources(paths, id), root: backup::instance_root(paths, id) },
+            "m" => BackupScope { dest: backup::backups_dir(paths, &format!("mods-{id}")), sources: backup::mods_sources(paths, id), root: backup::instance_root(paths, id) },
             "s" => BackupScope { dest: backup::backups_dir(paths, &format!("srv-{id}")), sources: backup::server_sources(paths, id), root: backup::server_root(paths, id) },
             _ => return None,
         })
@@ -73,16 +74,24 @@ impl App {
         let list = self.backups.get(scope).cloned().unwrap_or_default();
         let has_worlds = sc.sources.iter().any(|(_, p)| p.is_dir());
         let idle = self.busy == 0;
+        let mods_scope = scope.starts_with("m:");
         let (mut create, mut open, mut restore, mut delete) = (false, false, None::<BackupInfo>, None::<BackupInfo>);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle && has_worlds, egui::Button::new(tr("Создать копию миров"))).on_hover_text(tr("Миры упаковываются в zip; хранится столько копий, сколько указано в настройках")).clicked() {
+            let (btn, hint) = if mods_scope {
+                (tr("Сохранить снимок модов"), tr("Папка модов упаковывается в zip. Снимок делается и сам перед каждым обновлением модов — если после него игра не запускается, восстановите его."))
+            } else {
+                (tr("Создать копию миров"), tr("Миры упаковываются в zip; хранится столько копий, сколько указано в настройках"))
+            };
+            if ui.add_enabled(idle && has_worlds, egui::Button::new(btn)).on_hover_text(hint).clicked() {
                 create = true;
             }
             if ui.button(tr("Папка копий")).clicked() {
                 open = true;
             }
             if !has_worlds {
-                ui.weak(tr("Миров пока нет"));
+                ui.weak(if mods_scope { tr("Модов пока нет") } else { tr("Миров пока нет") });
+            } else if mods_scope {
+                ui.weak(tf!("Снимков: {}", list.len()));
             } else {
                 ui.weak(tf!("Копий: {}", list.len()));
             }
@@ -107,7 +116,7 @@ impl App {
             });
         }
         if self.backup_confirm.is_some() {
-            ui.colored_label(crate::theme::WARN, tr("Текущие миры будут заменены содержимым копии; перед этим автоматически создаётся страховочная копия."));
+            ui.colored_label(crate::theme::WARN, if mods_scope { tr("Папка модов будет заменена снимком; перед этим автоматически сохраняется страховочный снимок.") } else { tr("Текущие миры будут заменены содержимым копии; перед этим автоматически создаётся страховочная копия.") });
         }
         if create {
             self.start_backup(scope);

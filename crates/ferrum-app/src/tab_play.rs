@@ -320,6 +320,9 @@ impl App {
             if ui.button(tr("Папка модов")).clicked() {
                 open_path(&instance::mods_dir(&self.core.paths, &inst.id));
             }
+            if ui.add_enabled(self.busy == 0 && self.game_running.is_none() && self.bisect.is_none(), egui::Button::new(tr("Найти виновный мод"))).on_hover_text(tr("Если сборка не запускается, а причину детектор не назвал: лаунчер по очереди отключает половину модов, вы запускаете игру и отвечаете, вылетела ли она. За несколько шагов виновный мод найдётся.")).clicked() {
+                self.start_bisect(&inst);
+            }
             if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Создать сервер из сборки"))).on_hover_text(tr("Ядро и версия подберутся по сборке, подходящие серверу моды скопируются сами")).clicked() {
                 self.create_server_from_instance(inst.clone());
             }
@@ -410,6 +413,8 @@ impl App {
         let scope = format!("i:{}", inst.id);
         egui::CollapsingHeader::new(tr("Обновления")).id_salt("upd_panel").default_open(true).show(ui, |ui| self.ui_updates(ui, &scope));
         egui::CollapsingHeader::new(tr("Резервные копии миров")).id_salt("bk_panel").show(ui, |ui| self.ui_backups(ui, &scope));
+        let mscope = format!("m:{}", inst.id);
+        egui::CollapsingHeader::new(tr("Откат модов (снимки)")).id_salt("msnap_panel").show(ui, |ui| self.ui_backups(ui, &mscope));
         ui.add_space(6.0);
         self.mods_table(ui, &inst);
         ui.add_space(6.0);
