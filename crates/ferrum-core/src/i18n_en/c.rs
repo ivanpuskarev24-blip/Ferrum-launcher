@@ -209,4 +209,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Чаще всего не хватает памяти или завис мод. Выделите больше ОЗУ (4–6 ГБ, не больше половины памяти компьютера), закройте другие программы, отключите недавние моды.", "Most often out of memory or a hung mod. Allocate more RAM (4–6 GB, no more than half of the computer's memory), close other programs, disable recent mods."),
     ("Эта ошибка вторична: ищите самую первую ошибку (Exception caught during firing event, Failed to create mod instance, FATAL) выше по логу.", "This error is secondary: look for the very first error (Exception caught during firing event, Failed to create mod instance, FATAL) higher up in the log."),
     ("Это следствие, причина выше в логе", "This is a consequence; the cause is higher up in the log"),
+    ("Загрузка сборки «{}»: часть {} из {} (попытка {})", "Uploading pack \"{}\": part {} of {} (attempt {})"),
 ];

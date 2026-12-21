@@ -46,7 +46,13 @@ pub struct PackMeta {
     pub size: u64,
     #[serde(default)]
     pub asset_id: u64,
+    /// Номера файлов-частей (большая сборка режется на куски по ~45 МБ: так загрузка на GitHub надёжнее).
+    #[serde(default, skip_serializing)]
+    pub parts: Vec<u64>,
 }
+
+/// Размер одной части при загрузке на GitHub.
+const PART_SIZE: u64 = 45 * 1024 * 1024;
 
 /// Каталог настроен в этой сборке лаунчера (репозиторий и ключ шифрования вшиты; токен чтения необязателен —
 /// для публичного репозитория он только поднимает лимит запросов GitHub).
@@ -227,10 +233,20 @@ pub async fn list(c: &reqwest::Client) -> Result<Vec<PackMeta>> {
         }
         let Some(body) = r["body"].as_str() else { continue };
         let Ok(mut m) = serde_json::from_str::<PackMeta>(body) else { continue };
-        let a = &r["assets"][0];
-        m.asset_id = a["id"].as_u64().unwrap_or(0);
-        m.size = a["size"].as_u64().unwrap_or(0);
-        if m.asset_id != 0 {
+        // части: «<id>.fpack» (одним файлом) или «<id>.fpack.001», «.002» …
+        let mut assets: Vec<(String, u64, u64)> = r["assets"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["id"].as_u64()?, a["size"].as_u64().unwrap_or(0))))
+            .filter(|(n, _, _)| n.contains(".fpack"))
+            .collect();
+        assets.sort();
+        m.size = assets.iter().map(|a| a.2).sum();
+        m.parts = assets.iter().map(|a| a.1).collect();
+        m.asset_id = m.parts.first().copied().unwrap_or(0);
+        if !m.parts.is_empty() {
             out.push(m);
         }
     }
@@ -245,21 +261,24 @@ pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result
     let (enc, zip_path) = (tmp.join(format!("{}.fpack", meta.id)), tmp.join(format!("{}.zip", meta.id)));
     p.reset(&tf!("Скачивание сборки «{}»", meta.name));
     p.add_total(meta.size);
-    let url = format!("https://api.github.com/repos/{}/releases/assets/{}", BUILTIN_REPO.trim(), meta.asset_id);
-    let mut resp = req(&core.http, reqwest::Method::GET, &url, BUILTIN_TOKEN)
-        .header("Accept", "application/octet-stream")
-        .timeout(std::time::Duration::from_secs(3600))
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        bail!("{}", tf!("не удалось скачать сборку: {}", resp.status()));
-    }
+    let parts = if meta.parts.is_empty() { vec![meta.asset_id] } else { meta.parts.clone() };
     {
         let mut f = tokio::fs::File::create(&enc).await?;
         use tokio::io::AsyncWriteExt;
-        while let Some(chunk) = resp.chunk().await? {
-            p.add_done(chunk.len() as u64);
-            f.write_all(&chunk).await?;
+        for aid in parts {
+            let url = format!("https://api.github.com/repos/{}/releases/assets/{}", BUILTIN_REPO.trim(), aid);
+            let mut resp = req(&core.http, reqwest::Method::GET, &url, BUILTIN_TOKEN)
+                .header("Accept", "application/octet-stream")
+                .timeout(std::time::Duration::from_secs(3600))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                bail!("{}", tf!("не удалось скачать сборку: {}", resp.status()));
+            }
+            while let Some(chunk) = resp.chunk().await? {
+                p.add_done(chunk.len() as u64);
+                f.write_all(&chunk).await?;
+            }
         }
         f.flush().await?;
     }
@@ -304,6 +323,7 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         updated: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         size: 0,
         asset_id: 0,
+        parts: Vec::new(),
     };
     let tmp = core.paths.cache_dir().join("packs");
     std::fs::create_dir_all(&tmp)?;
@@ -348,45 +368,56 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
     };
     let rid = rel["id"].as_u64().ok_or_else(|| anyhow!("{}", tr("GitHub не вернул номер релиза")))?;
     let up_client = crate::http::build_upload_client(&core.config.proxy_url).unwrap_or_else(|_| core.http.clone());
-    let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={id}.fpack");
-    let mut last_err = None;
-    for attempt in 1..=3u32 {
-        if attempt > 1 {
-            p.set_label(&tf!("Загрузка сборки «{}»: попытка {} из 3", name, attempt));
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            // от прошлой неудачной попытки мог остаться недогруженный файл
-            if let Ok(v) = req(&up_client, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token).send().await {
-                if let Ok(r) = check(v).await {
-                    for a in r["assets"].as_array().cloned().unwrap_or_default() {
-                        if let Some(aid) = a["id"].as_u64() {
-                            let _ = req(&up_client, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+    let nparts = ((len + PART_SIZE - 1) / PART_SIZE).max(1);
+    for n in 0..nparts {
+        let (off, plen) = (n * PART_SIZE, PART_SIZE.min(len - n * PART_SIZE));
+        let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={id}.fpack.{:03}", n + 1);
+        let mut last_err = None;
+        for attempt in 1..=5u32 {
+            p.set_label(&tf!("Загрузка сборки «{}»: часть {} из {} (попытка {})", name, n + 1, nparts, attempt));
+            if attempt > 1 {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                // от прошлой попытки мог остаться недогруженный файл этой части
+                if let Ok(v) = req(&up_client, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token).send().await {
+                    if let Ok(r) = check(v).await {
+                        for a in r["assets"].as_array().cloned().unwrap_or_default() {
+                            if a["name"].as_str() == Some(&format!("{id}.fpack.{:03}", n + 1)) {
+                                if let Some(aid) = a["id"].as_u64() {
+                                    let _ = req(&up_client, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+                                }
+                            }
                         }
                     }
                 }
             }
+            let buf = {
+                use std::io::{Seek, SeekFrom};
+                let mut f = std::fs::File::open(&enc)?;
+                f.seek(SeekFrom::Start(off))?;
+                let mut b = vec![0u8; plen as usize];
+                f.read_exact(&mut b)?;
+                b
+            };
+            let sent = req(&up_client, reqwest::Method::POST, &up, token)
+                .header("Content-Type", "application/octet-stream")
+                .timeout(std::time::Duration::from_secs(900))
+                .body(buf)
+                .send()
+                .await;
+            match sent {
+                Ok(resp) => match check(resp).await {
+                    Ok(_) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                },
+                Err(e) => last_err = Some(anyhow!("{e:#}")),
+            }
         }
-        let file = tokio::fs::File::open(&enc).await?;
-        let stream = tokio_util::io::ReaderStream::new(file);
-        let sent = req(&up_client, reqwest::Method::POST, &up, token)
-            .header("Content-Type", "application/octet-stream")
-            .header("Content-Length", len)
-            .timeout(std::time::Duration::from_secs(7200))
-            .body(reqwest::Body::wrap_stream(stream))
-            .send()
-            .await;
-        match sent {
-            Ok(resp) => match check(resp).await {
-                Ok(_) => {
-                    last_err = None;
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            },
-            Err(e) => last_err = Some(anyhow!("{e:#}")),
+        if let Some(e) = last_err {
+            return Err(e.context(tr("загрузка на GitHub не удалась (медленная сеть? включите прокси в «Настройках» → «Сеть и скорость загрузки»)")));
         }
-    }
-    if let Some(e) = last_err {
-        return Err(e.context(tr("загрузка на GitHub не удалась (медленная сеть? включите прокси в «Настройках» → «Сеть и скорость загрузки»)")));
     }
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_file(&enc);
@@ -425,7 +456,7 @@ mod tests {
         std::fs::write(gd.join("mods/a.jar"), b"jar").unwrap();
         std::fs::write(gd.join("mods/b.jar.disabled"), b"x").unwrap();
         std::fs::write(gd.join("saves/w/level.dat"), b"x").unwrap();
-        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0 };
+        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0, parts: vec![] };
         let zip_path = base.join("p.zip");
         assert_eq!(export_instance(&paths, &inst, &meta, &zip_path).unwrap(), 1);
         assert_eq!(read_meta(&zip_path).unwrap().mc_version, "1.20.1");
