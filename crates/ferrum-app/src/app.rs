@@ -197,6 +197,7 @@ pub struct App {
     pub mods: Vec<ModRow>,
     pub mods_for: Option<String>,
     pub game_running: Option<String>,
+    pub game_started_at: Option<std::time::Instant>,
     pub game_log: VecDeque<String>,
     pub confirm_delete: bool,
     // магазин
@@ -455,6 +456,7 @@ impl App {
             mods: vec![],
             mods_for: None,
             game_running: None,
+            game_started_at: None,
             game_log: VecDeque::new(),
             confirm_delete: false,
             store_query: String::new(),
@@ -1032,6 +1034,7 @@ impl App {
             Msg::GameStarted { id, cmdline } => {
                 self.busy = self.busy.saturating_sub(1);
                 self.game_running = Some(id);
+                self.game_started_at = Some(std::time::Instant::now());
                 self.game_log.clear();
                 Self::push_log(&mut self.game_log, format!("$ {cmdline}"));
                 self.status = tr("Игра запущена");
@@ -1053,7 +1056,10 @@ impl App {
                         ferrum_core::shared_options::save(&self.core.paths, &gd, &inst.mc_version);
                     }
                 }
-                if code != Some(0) {
+                // Старые Forge (1.7.10) глотают ошибку и выходят с кодом 0: быстрый выход с ошибками в логе тоже разбираем.
+                let quick = self.game_started_at.take().map(|t| t.elapsed().as_secs() < 180).unwrap_or(false);
+                let has_errors = self.game_log.iter().any(|l| l.contains("Exception") || l.contains("Caused by") || l.contains("FATAL") || l.contains("/ERROR]") || l.starts_with("[ERROR]"));
+                if code != Some(0) || (quick && has_errors) {
                     if let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() {
                         let (core, n) = (self.core.clone(), self.notifier());
                         let console = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
@@ -1437,10 +1443,16 @@ impl eframe::App for App {
                 Tab::Play => self.ui_play(ui),
                 Tab::Store => self.ui_store(ui),
                 Tab::Server => self.ui_server(ui),
-                Tab::Network => self.ui_network(ui),
-                Tab::Friends => self.ui_friends(ui),
+                Tab::Network => {
+                    egui::ScrollArea::vertical().id_salt("net_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_network(ui));
+                }
+                Tab::Friends => {
+                    egui::ScrollArea::vertical().id_salt("friends_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_friends(ui));
+                }
                 Tab::Packs => self.ui_packs(ui),
-                Tab::Settings => self.ui_settings(ui),
+                Tab::Settings => {
+                    egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_settings(ui));
+                }
             }
         });
         let ctx = ui.ctx().clone();

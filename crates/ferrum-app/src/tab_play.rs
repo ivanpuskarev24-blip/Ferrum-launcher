@@ -21,7 +21,9 @@ enum ModAction {
 impl App {
     pub fn ui_play(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("instances").exact_size(270.0).show(ui, |ui| self.instance_list(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.instance_detail(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("detail_scroll").auto_shrink([false, false]).show(ui, |ui| self.instance_detail(ui));
+        });
     }
 
     fn instance_list(&mut self, ui: &mut egui::Ui) {
@@ -107,30 +109,48 @@ impl App {
         let game_dir = ferrum_core::instance::game_dir(&self.core.paths, &r.instance.id);
         let mut adopt = false;
         let mut open = true;
-        egui::Window::new(tr("Сборка импортирована")).open(&mut open).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).default_width(520.0).show(ctx, |ui| {
+        // раз в ~2 секунды сами проверяем «Загрузки»: скачанные вручную файлы подхватываются без нажатий
+        if !manual_files.is_empty() {
+            let now = ctx.input(|i| i.time);
+            static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let last = f64::from_bits(LAST.load(std::sync::atomic::Ordering::Relaxed));
+            if now - last > 2.0 {
+                LAST.store(now.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                adopt = true;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+        }
+        let max_h = (ctx.content_rect().height() - 140.0).max(200.0);
+        let names: Vec<String> = manual_files.iter().map(|(rel, _)| rel.rsplit('/').next().unwrap_or(rel).to_string()).collect();
+        egui::Window::new(tr("Сборка импортирована")).open(&mut open).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).default_width(560.0).max_height(max_h + 60.0).show(ctx, |ui| {
             ui.label(summary);
-            if !notes.is_empty() {
-                ui.separator();
-                ui.colored_label(theme::OK, tr("Что сделал лаунчер:"));
-                for n in &notes {
-                    ui.label(format!("+ {n}"));
-                }
-            }
-            if !manual.is_empty() {
-                ui.separator();
-                ui.colored_label(theme::WARN, tr("Обратите внимание:"));
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    for m in &manual {
-                        ui.label(m);
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
+                if !notes.is_empty() {
+                    ui.separator();
+                    ui.colored_label(theme::OK, tr("Что сделал лаунчер:"));
+                    for n in &notes {
+                        ui.label(format!("+ {n}"));
                     }
-                });
-            }
+                }
+                let other: Vec<&String> = manual.iter().filter(|m| !names.iter().any(|n| m.starts_with(n.as_str()))).collect();
+                if !other.is_empty() {
+                    ui.separator();
+                    ui.colored_label(theme::WARN, tr("Обратите внимание:"));
+                    for m in other {
+                        ui.label(m.as_str());
+                    }
+                }
+                if !manual_files.is_empty() {
+                    ui.separator();
+                    ui.colored_label(theme::WARN, tf!("Авторы запретили установку из лаунчеров: файлов {}", manual_files.len()));
+                    ui.label(tr("Скачайте их по ссылкам в папку «Загрузки» — лаунчер сам заберёт их в сборку (проверка каждые 2 секунды)."));
+                    for (rel, url) in &manual_files {
+                        ui.hyperlink_to(rel.rsplit('/').next().unwrap_or(rel), url);
+                    }
+                }
+            });
             if !manual_files.is_empty() {
                 ui.separator();
-                ui.label(tr("Скачайте файлы по ссылкам в папку «Загрузки» и нажмите кнопку — лаунчер сам положит их в сборку."));
-                for (rel, url) in &manual_files {
-                    ui.hyperlink_to(rel.rsplit('/').next().unwrap_or(rel), url);
-                }
                 if ui.button(tr("Подобрать скачанные из «Загрузок»")).clicked() {
                     adopt = true;
                 }
@@ -138,7 +158,9 @@ impl App {
         });
         if adopt {
             let (found, missing) = ferrum_core::modpack::adopt_manual_files(&game_dir, &manual_files);
-            self.status = tf!("Из «Загрузок» добавлено файлов: {}, не найдено: {}", found.len(), missing.len());
+            if !found.is_empty() {
+                self.status = tf!("Из «Загрузок» добавлено файлов: {}, не найдено: {}", found.len(), missing.len());
+            }
             if let Some(r) = &mut self.pack_report {
                 r.manual_files.retain(|(rel, _)| missing.iter().any(|m| rel.ends_with(m.as_str())));
                 r.manual.retain(|m| !found.iter().any(|f| m.starts_with(f.as_str())));
@@ -150,6 +172,22 @@ impl App {
         if !open {
             self.pack_report = None;
         }
+    }
+
+    /// Собирает отчёт для разработчика (файл в папке данных лаунчера) и открывает его папку.
+    pub fn make_report(&mut self, inst: Option<ferrum_core::instance::Instance>) {
+        self.begin(tr("Сбор отчёта"));
+        let (core, n) = (self.core.clone(), self.notifier());
+        let console = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
+        self.rt.spawn_blocking(move || match ferrum_core::report::build(&core, inst.as_ref(), &console) {
+            Ok(path) => {
+                if let Some(dir) = path.parent() {
+                    open_path(dir);
+                }
+                n.send(Msg::TaskFinished(Ok(tf!("Отчёт сохранён: {}", path.display()))));
+            }
+            Err(e) => n.send(Msg::TaskFinished(Err(format!("{e:#}")))),
+        });
     }
 
     fn create_instance(&mut self) {
@@ -183,14 +221,26 @@ impl App {
                 Ok((mut proc, cmd)) => {
                     // токен Ely.by скрывается в показываемой командной строке
                     n.send(Msg::GameStarted { id: inst.id.clone(), cmdline: cmd.display_redacted(&account.access_token) });
+                    let warns = {
+                        let (c, i) = (core.clone(), inst.clone());
+                        tokio::task::spawn_blocking(move || c.preflight(&i)).await.unwrap_or_default()
+                    };
+                    for w in warns {
+                        n.send(Msg::GameLine(format!("[Ferrum] ⚠ {w}")));
+                    }
                     if let Some(nt) = notice {
                         n.send(Msg::GameLine(format!("[Ferrum] {nt}")));
                     }
                     let code;
+                    let mut cleaner = ferrum_core::logclean::LogCleaner::default();
                     loop {
                         tokio::select! {
                             l = proc.lines.recv() => match l {
-                                Some(l) => n.send(Msg::GameLine(l)),
+                                Some(l) => {
+                                    if let Some(l) = cleaner.feed(&l) {
+                                        n.send(Msg::GameLine(l));
+                                    }
+                                }
                                 None => {
                                     code = proc.child.wait().await.ok().and_then(|s| s.code());
                                     break;
@@ -199,7 +249,9 @@ impl App {
                             s = proc.child.wait() => {
                                 code = s.ok().and_then(|s| s.code());
                                 while let Ok(l) = proc.lines.try_recv() {
-                                    n.send(Msg::GameLine(l));
+                                    if let Some(l) = cleaner.feed(&l) {
+                                        n.send(Msg::GameLine(l));
+                                    }
                                 }
                                 break;
                             }
@@ -257,7 +309,7 @@ impl App {
                 ui.small(tr("Картинку для сборки можно перетащить в окно лаунчера"));
             });
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can_play = self.busy == 0 && self.game_running.is_none();
             if ui.add_enabled(can_play, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::ACCENT))).clicked() {
                 self.launch_selected();
@@ -364,6 +416,9 @@ impl App {
         egui::CollapsingHeader::new(tr("Лог игры")).default_open(self.game_running.is_some()).show(ui, |ui| {
             let text = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
             log_buttons(ui, &text, &self.core.paths.root, "game-log.txt", &mut self.status);
+            if ui.button(tr("Собрать отчёт для разработчика")).on_hover_text(tr("Один файл: версия лаунчера, система, список модов, последний лог и вывод детектора. Ключи и токены не включаются.")).clicked() {
+                self.make_report(Some(inst.clone()));
+            }
             egui::ScrollArea::vertical().id_salt("game_log").max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
                 // Только для чтения, но текст можно выделять и копировать.
                 let mut view: &str = &text;
@@ -391,7 +446,7 @@ impl App {
                         actions.push(ModAction::Toggle(m.file_name.clone(), en));
                     }
                     ui.label(&m.name).on_hover_text(&m.file_name);
-                    ui.weak(&m.version);
+                    ui.weak(if m.version.contains("${") { "—" } else { m.version.as_str() });
                     let color = match m.side {
                         Side::Client => theme::WARN,
                         Side::Server => theme::ACCENT,

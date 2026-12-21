@@ -91,7 +91,7 @@ impl Core {
         manifest::load_manifest(&self.paths, &self.http).await.ok()
     }
 
-    fn required_java_local(&self, id: &str) -> Option<u32> {
+    pub(crate) fn required_java_local(&self, id: &str) -> Option<u32> {
         let mut cur = id.to_string();
         for _ in 0..7 {
             let j = install::read_version_json(&self.paths, &cur).ok()?;

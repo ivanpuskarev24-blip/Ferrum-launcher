@@ -184,6 +184,10 @@ impl App {
                     Err(e) => self.status = tf!("Не удалось сохранить: {}", format!("{:#}", e)),
                 }
             }
+            if ui.button(tr("Собрать отчёт для разработчика")).clicked() {
+                let inst = self.selected_instance().cloned();
+                self.make_report(inst);
+            }
             if ui.button(tr("Папка данных лаунчера")).clicked() {
                 open_path(&self.core.paths.root);
             }

@@ -201,6 +201,41 @@ pub async fn identify(c: &reqwest::Client, hashes: &[String]) -> Result<HashMap<
     Ok(parse_version_files(&v))
 }
 
+/// Тот же файл на Modrinth: sha1 → (ссылка на скачивание, имя файла). Нужен, когда автор запретил выдачу
+/// файла через API CurseForge, но сам выложил идентичный файл (по хэшу) на Modrinth.
+pub async fn urls_by_sha1(c: &reqwest::Client, hashes: &[String]) -> Result<HashMap<String, (String, String)>> {
+    if hashes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let body = serde_json::json!({ "hashes": hashes, "algorithm": "sha1" });
+    let v: serde_json::Value = c
+        .post(format!("{BASE}/version_files"))
+        .timeout(std::time::Duration::from_secs(30))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(parse_file_urls(&v))
+}
+
+pub fn parse_file_urls(v: &serde_json::Value) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    if let Some(o) = v.as_object() {
+        for (hash, ver) in o {
+            for f in ver["files"].as_array().into_iter().flatten() {
+                if f["hashes"]["sha1"].as_str().map(|h| h.eq_ignore_ascii_case(hash)).unwrap_or(false) {
+                    if let (Some(u), Some(n)) = (f["url"].as_str(), f["filename"].as_str()) {
+                        out.insert(hash.clone(), (u.to_string(), n.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn parse_version_files(v: &serde_json::Value) -> HashMap<String, (String, String)> {
     let mut out = HashMap::new();
     if let Some(o) = v.as_object() {
@@ -412,5 +447,13 @@ mod tests {
         assert_eq!(r.hits[0].featured_gallery.as_deref(), Some("https://cdn/f.png"));
         assert_eq!(r.hits[0].gallery.len(), 2);
         assert_eq!(page_url(&r.hits[0].project_type, &r.hits[0].slug), "https://modrinth.com/mod/sodium");
+    }
+
+    #[test]
+    fn file_urls_match_by_sha1() {
+        let v = serde_json::json!({"abc": {"files": [{"url": "https://cdn.modrinth.com/x.jar", "filename": "x.jar", "hashes": {"sha1": "abc"}}, {"url": "u2", "filename": "y.jar", "hashes": {"sha1": "zzz"}}]}});
+        let m = parse_file_urls(&v);
+        assert_eq!(m.get("abc").map(|x| x.1.as_str()), Some("x.jar"));
+        assert_eq!(m.len(), 1);
     }
 }

@@ -326,6 +326,15 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
             urls.insert(fid, u);
         }
     }
+    // Файлы, которые автор не отдаёт через CurseForge: ищем идентичные (по sha1) на Modrinth.
+    let blocked: Vec<String> = refs
+        .iter()
+        .filter_map(|r| r.cf)
+        .filter_map(|(_, fid)| infos.iter().find(|i| i.file_id == fid.to_string()))
+        .filter(|i| i.url.is_none() && urls.get(&i.file_id.parse::<u64>().unwrap_or(0)).cloned().flatten().is_none())
+        .filter_map(|i| i.sha1.clone())
+        .collect();
+    let alt = crate::store::modrinth::urls_by_sha1(&core.http, &blocked).await.unwrap_or_default();
     let mut out = Vec::new();
     for r in refs {
         let Some((pid, fid)) = r.cf else { continue };
@@ -335,7 +344,7 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
         };
         let url = match &info.url {
             Some(u) => Some(u.clone()),
-            None => urls.get(&fid).cloned().flatten(),
+            None => urls.get(&fid).cloned().flatten().or_else(|| info.sha1.as_ref().and_then(|h| alt.get(h)).map(|(u, _)| u.clone())),
         };
         let Some(url) = url else {
             manual.push(tf!("{} — автор запретил установку из лаунчеров, скачайте вручную: https://www.curseforge.com/projects/{}", info.file_name, pid));

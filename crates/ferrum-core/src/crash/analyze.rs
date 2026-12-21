@@ -740,8 +740,24 @@ fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         }
     }
 
+    // --- мод-ядро (coremod) требует более новый ASM, чем даёт старый Forge ---
+    if text.contains("NoSuchMethodError") && norm.contains("org/objectweb/asm") {
+        let s = suspects(text, &ctx.mods);
+        let acts: Vec<Action> = s.iter().take(1).map(|(m, _)| Action::DisableMod { file_name: m.file_name.clone(), why: tr("ядру мода нужен более новый Forge (ASM)").to_string() }).collect();
+        let names: Vec<String> = s.iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
+        let who = if names.is_empty() { String::new() } else { tf!(" Виноват, скорее всего: {}.", names.join(", ")) };
+        let hint = if ctx.mc_version == "1.7.10" { tr(" Для 1.7.10 ставьте Forge 10.13.4.1614 (последний) — у старых версий Forge библиотека ASM устарела.").to_string() } else { tr(" Обновите Forge до последней версии для вашей игры.").to_string() };
+        out.push(finding(
+            "old-asm",
+            tr("Мод не работает с этой версией Forge (устаревшая ASM)"),
+            tf!("Мод изменяет код игры (coremod) методом, которого нет в ASM вашего Forge.{}{}", who, hint),
+            Confidence::Medium,
+            acts,
+        ));
+    }
+
     // --- мод собран под другую версию другого мода / игры ---
-    if re!(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|IncompatibleClassChangeError|AbstractMethodError)").is_match(text) {
+    if !out.iter().any(|f| f.id == "old-asm") && re!(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|IncompatibleClassChangeError|AbstractMethodError)").is_match(text) {
         let s = suspects(text, &ctx.mods);
         let names: Vec<String> = s.iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
         let who = if names.is_empty() { String::new() } else { tf!(" Подозреваемые: {}.", names.join(", ")) };
@@ -1100,5 +1116,14 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         assert!(analyze(&c, &i).findings.iter().any(|f| f.id == "exit-heap"));
         i.exit_code = Some(-805306369);
         assert!(analyze(&c, &i).findings.iter().any(|f| f.id == "exit-hang"));
+    }
+
+    #[test]
+    fn old_asm_coremod_is_recognized() {
+        let c = ctx(GameSide::Client, vec![mk("foamfix-1.0.7.jar", "foamfix", "1.0.7", &["pl/asie/foamfix"])]);
+        let log = "Caused by: java.lang.NoSuchMethodError: org.objectweb.asm.tree.MethodInsnNode.<init>(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V\n\tat pl.asie.foamfix.coremod.patchers.Log4JLoggerWrapperPatcher.patchClassNode(Log4JLoggerWrapperPatcher.java:69)";
+        let plan = analyze(&c, &input(log));
+        assert!(plan.findings.iter().any(|f| f.id == "old-asm"));
+        assert!(!plan.findings.iter().any(|f| f.id == "version-mismatch"));
     }
 }
