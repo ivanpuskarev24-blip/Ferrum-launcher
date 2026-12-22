@@ -79,6 +79,7 @@ pub struct DoctorState {
 pub enum Msg {
     McVersions(Result<Vec<String>, String>),
     LoaderVersions { loader: Loader, mc: String, res: Result<Vec<String>, String> },
+    ChgLoaderVersions { id: String, res: Result<Vec<String>, String> },
     ServerMcVersions { core: ServerCore, res: Result<Option<Vec<String>>, String> },
     ServerCoreVersions { core: ServerCore, mc: String, res: Result<Vec<String>, String> },
     TaskFinished(Result<String, String>),
@@ -197,6 +198,9 @@ pub struct App {
     pub mods: Vec<ModRow>,
     pub mods_for: Option<String>,
     pub game_running: Option<String>,
+    pub chg_versions: Vec<String>,
+    pub chg_for: Option<String>,
+    pub chg_sel: Option<String>,
     pub packs_boot: bool,
     pub bisect: Option<ferrum_core::bisect::Bisect>,
     pub bisect_inst: Option<String>,
@@ -459,6 +463,9 @@ impl App {
             mods: vec![],
             mods_for: None,
             game_running: None,
+            chg_versions: Vec::new(),
+            chg_for: None,
+            chg_sel: None,
             packs_boot: false,
             bisect: None,
             bisect_inst: None,
@@ -895,6 +902,14 @@ impl App {
                 self.fetch_server_core_versions();
             }
             Msg::McVersions(Err(e)) => self.status = tf!("Список версий Minecraft недоступен: {}", e),
+            Msg::ChgLoaderVersions { id, res } => {
+                if self.chg_for.as_deref() == Some(id.as_str()) {
+                    match res {
+                        Ok(v) => self.chg_versions = v,
+                        Err(e) => self.status = tf!("Версии загрузчика: {}", e),
+                    }
+                }
+            }
             Msg::LoaderVersions { loader, mc, res } => {
                 if loader == self.new_loader && mc == self.new_mc {
                     match res {

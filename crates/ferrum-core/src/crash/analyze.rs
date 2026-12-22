@@ -230,7 +230,11 @@ fn rule_forge_deps(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
             }
         } else if is_core {
             let mut actions = vec![];
-            if let Some(m) = find_by_id(&ctx.mods, &by) {
+            let major = |t: &str| re!(r"(\d+)").captures(t).and_then(|c| c[1].parse::<u32>().ok());
+            let same_line = matches!(dep.as_str(), "forge" | "neoforge") && ctx.side == GameSide::Client && major(range.trim_start_matches(['[', '('])).is_some() && major(range.trim_start_matches(['[', '('])) == major(&actual);
+            if same_line {
+                actions.push(Action::UpdateLoader { to: None });
+            } else if let Some(m) = find_by_id(&ctx.mods, &by) {
                 actions.push(Action::DisableMod { file_name: m.file_name.clone(), why: tf!("требует {} {}", dep, range) });
             }
             out.push(finding(
@@ -672,6 +676,67 @@ const LIB_CLASSES: &[(&str, &str, &str, &str)] = &[
     ("link/infra/indium", "indium", "indium", "Indium"),
 ];
 
+/// Третий раунд: Fabric-загрузчик, тики сущностей, рендер, нативная память, watchdog, библиотеки запуска.
+fn rule_extra2(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
+    let client = ctx.side == GameSide::Client;
+    // Fabric/Quilt: мод требует более новый загрузчик
+    for c in re!(r"Mod '([^']+)' \(([\w.\-]+)\) [^\n]*requires version ([^\n]*?) of (?:mod )?(?:'[^']*' \()?(fabricloader|quilt_loader)").captures_iter(text) {
+        out.push(finding(
+            "loader-too-old",
+            tf!("Загрузчик устарел: «{}» требует {} {}", &c[1], &c[4], &c[3]),
+            tr("Версия загрузчика ниже, чем нужна моду. Обновите загрузчик сборки."),
+            Confidence::High,
+            if client { vec![Action::UpdateLoader { to: None }] } else { vec![] },
+        ));
+        break;
+    }
+    // зависание тика сущности/блока: берём id мода из отчёта о крахе
+    if re!(r"Ticking (entity|block entity|tile entity)|Exception ticking world|Exception in server tick loop").is_match(text) {
+        let mut ids: Vec<String> = Vec::new();
+        for c in re!(r"(?:Entity Type|Block Entity Type|Block Type|Block): (?:Block\{)?([a-z0-9_.\-]+):[a-z0-9_/.\-]+").captures_iter(text) {
+            let ns = c[1].to_string();
+            if ns != "minecraft" && !ids.contains(&ns) {
+                ids.push(ns);
+            }
+        }
+        let named: Vec<String> = ids.iter().map(|i| find_by_id(&ctx.mods, i).map(|m| format!("«{}»", m.display_name())).unwrap_or_else(|| format!("«{i}»"))).collect();
+        let who = if named.is_empty() { String::new() } else { tf!(" Виноваты, вероятно: {}.", named.join(", ")) };
+        let acts: Vec<Action> = ids.iter().filter_map(|i| find_by_id(&ctx.mods, i)).take(1).map(|m| Action::DisableMod { file_name: m.file_name.clone(), why: tr("падает при обработке своей сущности/блока").to_string() }).collect();
+        out.push(finding(
+            "ticking",
+            tr("Падение при обработке сущности или блока"),
+            tf!("Игра упала, обрабатывая объект из мода (в мире он остаётся и будет падать снова).{} Отключите мод или обновите его; после этого зайдите в мир и уберите объект.", who),
+            Confidence::Medium,
+            acts,
+        ));
+    }
+    if re!(r"Rendering (entity|screen|overlay|block entity)|Screen name:").is_match(text) && text.contains("Crash Report") {
+        let names: Vec<String> = suspects(text, &ctx.mods).iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
+        if !names.is_empty() {
+            out.push(advice("render-crash", &tr("Падение при отрисовке"), &tf!("Ошибка при отрисовке объекта или экрана мода. Подозреваемые: {}. Обновите их или отключите, а также проверьте моды оптимизации/шейдеры.", names.join(", "))));
+        }
+    }
+    if re!(r"insufficient memory for the Java Runtime|Native memory allocation \(mmap\) failed|Out of Memory Error \(os_linux|There is insufficient memory").is_match(text) {
+        out.push(finding(
+            "native-mem",
+            tr("Системе не хватило памяти для Java"),
+            tr("Игре выделено больше, чем сейчас свободно. Закройте браузер и другие программы или уменьшите память для игры."),
+            Confidence::High,
+            vec![Action::SetMemory { mb: (ctx.max_memory_mb.min(ctx.memory_mb * 3 / 4)).max(1024) }],
+        ));
+    }
+    if re!(r"A single server tick took [\d.]+ seconds|Considering it to be crashed|server watchdog").is_match(text) {
+        out.push(advice("watchdog", &tr("Сервер завис (watchdog)"), &tr("Один тик длился больше минуты — сервер аварийно остановился. Чаще всего виноваты мод или огромный механизм/мир. Дайте серверу больше памяти, заранее сгенерируйте мир и посмотрите мод в «Server thread» в логе.")));
+    }
+    if re!(r"Could not find or load main class net\.minecraft\.launchwrapper|ClassNotFoundException: net\.minecraft\.launchwrapper|NoClassDefFoundError: net/minecraft/launchwrapper").is_match(text) {
+        out.push(advice("libs-missing", &tr("Не хватает файлов игры (launchwrapper)"), &tr("Библиотеки версии скачались не полностью. Нажмите «Играть» ещё раз (лаунчер докачает файлы) или поменяйте версию загрузчика у сборки.")));
+    }
+    if re!(r"(?i)Mod '[^']+' \([^)]+\)[^\n]*(is incompatible with|conflicts with|breaks)").is_match(text) {
+        let line = re!(r"(?i)[^\n]*(is incompatible with|conflicts with|breaks)[^\n]*").find(text).map(|m| m.as_str().trim().to_string()).unwrap_or_default();
+        out.push(advice("mods-incompatible", &tr("Моды заявили о несовместимости"), &tf!("Один мод сам сообщает, что не работает с другим: {} Уберите один из них.", line)));
+    }
+}
+
 /// Частые и редкие причины вылетов по сигнатурам в логе (по материалам баз сбоев Modrinth, Fabric, Forge, Mojang).
 fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
     let norm = text.replace('.', "/");
@@ -743,7 +808,11 @@ fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
     // --- мод-ядро (coremod) требует более новый ASM, чем даёт старый Forge ---
     if text.contains("NoSuchMethodError") && norm.contains("org/objectweb/asm") {
         let s = suspects(text, &ctx.mods);
-        let acts: Vec<Action> = s.iter().take(1).map(|(m, _)| Action::DisableMod { file_name: m.file_name.clone(), why: tr("ядру мода нужен более новый Forge (ASM)").to_string() }).collect();
+        let acts: Vec<Action> = if ctx.loader == crate::loaders::Loader::Forge && ctx.side == GameSide::Client {
+            vec![Action::UpdateLoader { to: None }]
+        } else {
+            s.iter().take(1).map(|(m, _)| Action::DisableMod { file_name: m.file_name.clone(), why: tr("ядру мода нужен более новый Forge (ASM)").to_string() }).collect()
+        };
         let names: Vec<String> = s.iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
         let who = if names.is_empty() { String::new() } else { tf!(" Виноват, скорее всего: {}.", names.join(", ")) };
         let hint = if ctx.mc_version == "1.7.10" { tr(" Для 1.7.10 ставьте Forge 10.13.4.1614 (последний) — у старых версий Forge библиотека ASM устарела.").to_string() } else { tr(" Обновите Forge до последней версии для вашей игры.").to_string() };
@@ -915,6 +984,7 @@ pub fn analyze(ctx: &CrashContext, input: &CrashInput) -> RepairPlan {
     rule_gpu_and_native(&text, &mut out);
     rule_early(ctx, &text, input.exit_code, &mut out);
     rule_extra(ctx, &text, &mut out);
+    rule_extra2(ctx, &text, &mut out);
     rule_server_misc(ctx, &text, &mut out);
     static_checks(ctx, &mut out);
     rule_known_conflicts(ctx, &mut out);
@@ -1125,5 +1195,20 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         let plan = analyze(&c, &input(log));
         assert!(plan.findings.iter().any(|f| f.id == "old-asm"));
         assert!(!plan.findings.iter().any(|f| f.id == "version-mismatch"));
+    }
+
+    #[test]
+    fn round3_signatures() {
+        let c = ctx(GameSide::Client, vec![]);
+        let ids = |log: &str| analyze(&c, &input(log)).findings.into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert!(ids("Mod 'Foo' (foo) 1.0 requires version 0.15.0 or later of fabricloader, but only the wrong version is present: 0.14.21!").contains(&"loader-too-old"));
+        assert!(ids("---- Minecraft Crash Report ----\nDescription: Ticking entity\n\tEntity Type: somemod:big_boss (some.Class)").contains(&"ticking"));
+        assert!(ids("There is insufficient memory for the Java Runtime Environment to continue.").contains(&"native-mem"));
+        assert!(ids("A single server tick took 60.00 seconds (should be max 0.05)\nConsidering it to be crashed, server will forcibly shutdown.").contains(&"watchdog"));
+        assert!(ids("Error: Could not find or load main class net.minecraft.launchwrapper.Launch").contains(&"libs-missing"));
+        let mut c2 = ctx(GameSide::Client, vec![]);
+        c2.loader = Loader::Forge;
+        let plan = analyze(&c2, &input("Caused by: java.lang.NoSuchMethodError: org.objectweb.asm.tree.MethodInsnNode.<init>(ILjava/lang/String;)V"));
+        assert!(plan.findings.iter().any(|f| f.actions.contains(&Action::UpdateLoader { to: None })));
     }
 }

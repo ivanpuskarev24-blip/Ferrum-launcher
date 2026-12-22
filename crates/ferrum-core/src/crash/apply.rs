@@ -87,7 +87,7 @@ pub fn apply_local(
                     r.errors.push(tf!("Конфиг {} не найден в {}", file, config_dir.display()));
                 }
             }
-            Action::InstallDependency { .. } => r.pending.push(a.clone()),
+            Action::InstallDependency { .. } | Action::UpdateLoader { .. } => r.pending.push(a.clone()),
             Action::Advice { text } => r.advice.push(text.clone()),
         }
     }

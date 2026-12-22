@@ -14,6 +14,8 @@ fn describe(a: &Action) -> String {
         Action::InstallDependency { mod_id, .. } => tf!("Найти и установить мод «{}»", mod_id),
         Action::SetMemory { mb } => tf!("Выделить памяти: {} МБ", mb),
         Action::UseJava { major } => tf!("Использовать Java {}", major),
+        Action::UpdateLoader { to: Some(v) } => tf!("Сменить версию загрузчика на {}", v),
+        Action::UpdateLoader { to: None } => tr("Обновить загрузчик до последней версии").to_string(),
         Action::RemoveJvmArg { arg } => tf!("Убрать JVM-параметр «{}»", arg),
         Action::ResetConfig { file } => tf!("Сбросить конфиг {} (с резервной копией)", file),
         Action::Advice { text } => text.clone(),

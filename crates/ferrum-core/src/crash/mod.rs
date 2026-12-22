@@ -48,6 +48,8 @@ pub enum Action {
     InstallDependency { mod_id: String, required_by: Option<String> },
     SetMemory { mb: u32 },
     UseJava { major: u32 },
+    /// Обновить версию загрузчика сборки (`None` — до последней для этой версии игры). Выполняет `repair_instance`.
+    UpdateLoader { to: Option<String> },
     RemoveJvmArg { arg: String },
     /// Переименовать битый конфиг, чтобы мод создал новый.
     ResetConfig { file: String },

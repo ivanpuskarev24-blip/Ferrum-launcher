@@ -155,6 +155,34 @@ impl Core {
         Ok(inst)
     }
 
+    /// Меняет версию загрузчика у готовой сборки (мир, моды и настройки остаются). `to = None` — самая новая.
+    /// Возвращает установленную версию.
+    pub async fn change_loader_version(&self, inst: &mut Instance, to: Option<String>, p: &SharedProgress) -> Result<String> {
+        if inst.loader == Loader::Vanilla {
+            bail!("{}", tr("у чистой сборки нет загрузчика"));
+        }
+        let lv = match to {
+            Some(v) => v,
+            None => loaders::list_loader_versions(&self.http, inst.loader, &inst.mc_version)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под Minecraft {}", inst.loader.label(), inst.mc_version)))?,
+        };
+        if inst.loader_version.as_deref() == Some(lv.as_str()) {
+            return Ok(lv);
+        }
+        p.reset(&tr("Установка загрузчика"));
+        let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
+        let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
+        let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p).await?;
+        inst.loader_version = Some(lv.clone());
+        inst.version_id = id;
+        instance::save(&self.paths, inst)?;
+        self.install_instance(inst, p).await?;
+        Ok(lv)
+    }
+
     /// Докачивает всё нужное сборке (идемпотентно; без сети работает, если всё уже на диске).
     pub async fn install_instance(&self, inst: &Instance, p: &SharedProgress) -> Result<ResolvedVersion> {
         let manifest = self.manifest_for(&inst.version_id).await;
@@ -378,7 +406,17 @@ impl Core {
         };
         let mut report = crash::apply_local(actions, &mods, &gd.join("config"), &mut s);
         let mp = instance::mods_manifest_path(&self.paths, &inst.id);
+        let updates: Vec<Option<String>> = report.pending.iter().filter_map(|a| if let Action::UpdateLoader { to } = a { Some(to.clone()) } else { None }).collect();
+        report.pending.retain(|a| !matches!(a, Action::UpdateLoader { .. }));
         self.finish_repair(&mut report, inst.loader, &inst.mc_version, &mods, &mp, p).await;
+        for to in updates {
+            let before = inst.loader_version.clone();
+            match self.change_loader_version(inst, to, p).await {
+                Ok(v) if before.as_deref() == Some(v.as_str()) => report.advice.push(tf!("Загрузчик уже последней версии ({}): обновлять нечего — уберите или обновите мод из подсказки выше", v)),
+                Ok(v) => report.done.push(tf!("Загрузчик обновлён до {}", v)),
+                Err(e) => report.errors.push(tf!("Загрузчик: {}", format!("{e:#}"))),
+            }
+        }
         inst.memory_mb = Some(s.memory_mb);
         inst.jvm_args = Some(s.jvm_args);
         inst.mod_overrides = s.overrides;

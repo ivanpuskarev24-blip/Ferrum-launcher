@@ -174,6 +174,58 @@ impl App {
         }
     }
 
+    /// Смена версии загрузчика у готовой сборки: моды, миры и настройки остаются.
+    fn ui_change_loader(&mut self, ui: &mut egui::Ui, inst: &ferrum_core::instance::Instance) {
+        let cur = inst.loader_version.clone().unwrap_or_default();
+        let resp = egui::CollapsingHeader::new(tf!("Версия загрузчика: {} {}", inst.loader.label(), cur)).id_salt("chg_loader").show(ui, |ui| {
+            let idle = self.busy == 0 && self.game_running.is_none();
+            ui.small(tr("Моды, миры и настройки сохраняются. Если какой-то мод рассчитан на другую версию загрузчика, он может перестать работать — вернуться можно тем же способом."));
+            let sel = self.chg_sel.clone().unwrap_or_else(|| cur.clone());
+            egui::ComboBox::from_id_salt("chg_loader_ver").selected_text(sel.clone()).show_ui(ui, |ui| {
+                for v in &self.chg_versions {
+                    ui.selectable_value(&mut self.chg_sel, Some(v.clone()), v);
+                }
+            });
+            if self.chg_versions.is_empty() {
+                ui.weak(tr("Загрузка списка версий…"));
+            }
+            let latest = self.chg_versions.first().cloned();
+            ui.horizontal_wrapped(|ui| {
+                let target = self.chg_sel.clone().filter(|v| *v != cur);
+                if ui.add_enabled(idle && target.is_some(), egui::Button::new(tr("Сменить на выбранную"))).clicked() {
+                    self.start_change_loader(inst, target);
+                }
+                if ui.add_enabled(idle && latest.as_deref().map(|l| l != cur).unwrap_or(false), egui::Button::new(tr("Обновить до последней"))).clicked() {
+                    self.start_change_loader(inst, None);
+                }
+                if latest.as_deref() == Some(cur.as_str()) {
+                    ui.weak(tr("Установлена последняя версия"));
+                }
+            });
+        });
+        if resp.body_returned.is_some() && self.chg_for.as_deref() != Some(inst.id.as_str()) {
+            self.chg_for = Some(inst.id.clone());
+            self.chg_versions.clear();
+            self.chg_sel = None;
+            let (core, n, id, loader, mc) = (self.core.clone(), self.notifier(), inst.id.clone(), inst.loader, inst.mc_version.clone());
+            self.rt.spawn(async move {
+                let res = ferrum_core::loaders::list_loader_versions(&core.http, loader, &mc).await.map_err(|e| format!("{e:#}"));
+                n.send(Msg::ChgLoaderVersions { id, res });
+            });
+        }
+    }
+
+    fn start_change_loader(&mut self, inst: &ferrum_core::instance::Instance, to: Option<String>) {
+        self.begin(tr("Смена версии загрузчика"));
+        let (core, p, n) = (self.core.clone(), self.progress.clone(), self.notifier());
+        let mut inst = inst.clone();
+        self.chg_for = None;
+        self.rt.spawn(async move {
+            let res = core.change_loader_version(&mut inst, to, &p).await.map(|_| inst).map_err(|e| format!("{e:#}"));
+            n.send(Msg::InstanceCreated(res));
+        });
+    }
+
     /// Собирает отчёт для разработчика (файл в папке данных лаунчера) и открывает его папку.
     pub fn make_report(&mut self, inst: Option<ferrum_core::instance::Instance>) {
         self.begin(tr("Сбор отчёта"));
@@ -413,6 +465,9 @@ impl App {
         let scope = format!("i:{}", inst.id);
         egui::CollapsingHeader::new(tr("Обновления")).id_salt("upd_panel").default_open(true).show(ui, |ui| self.ui_updates(ui, &scope));
         egui::CollapsingHeader::new(tr("Резервные копии миров")).id_salt("bk_panel").show(ui, |ui| self.ui_backups(ui, &scope));
+        if inst.loader != Loader::Vanilla {
+            self.ui_change_loader(ui, &inst);
+        }
         let mscope = format!("m:{}", inst.id);
         egui::CollapsingHeader::new(tr("Откат модов (снимки)")).id_salt("msnap_panel").show(ui, |ui| self.ui_backups(ui, &mscope));
         ui.add_space(6.0);
