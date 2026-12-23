@@ -11,9 +11,9 @@ impl App {
             return;
         }
         self.packs_loading = true;
-        let (http, n) = (self.core.http.clone(), self.notifier());
+        let (core, n) = (self.core.clone(), self.notifier());
         self.rt.spawn(async move {
-            let res = packs::list(&http).await.map_err(|e| format!("{e:#}"));
+            let res = packs::list(&core.http, &core.paths, &core.config.packs_token).await.map_err(|e| format!("{e:#}"));
             n.send(Msg::PacksListed(res));
         });
     }

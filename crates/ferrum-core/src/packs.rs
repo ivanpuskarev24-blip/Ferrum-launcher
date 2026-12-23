@@ -229,12 +229,28 @@ async fn check(resp: reqwest::Response) -> Result<Value> {
 }
 
 /// Список опубликованных сборок.
-pub async fn list(c: &reqwest::Client) -> Result<Vec<PackMeta>> {
+/// `own_token` — токен автора из настроек (если есть): с токеном лимит GitHub 5000 запросов в час вместо 60.
+/// Последний удачный ответ сохраняется и показывается, когда GitHub временно отказывает.
+pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result<Vec<PackMeta>> {
     if !configured() {
         bail!("{}", tr("каталог авторских сборок не настроен в этой версии лаунчера"));
     }
     let url = format!("https://api.github.com/repos/{}/releases?per_page=100", BUILTIN_REPO.trim());
-    let v = check(req(c, reqwest::Method::GET, &url, BUILTIN_TOKEN).timeout(std::time::Duration::from_secs(30)).send().await?).await?;
+    let token = if own_token.trim().is_empty() { BUILTIN_TOKEN } else { own_token };
+    let cache = paths.cache_dir().join("packs-list.json");
+    let fresh: Result<Value> = async {
+        check(req(c, reqwest::Method::GET, &url, token).timeout(std::time::Duration::from_secs(30)).send().await?).await
+    }
+    .await;
+    let v = match fresh {
+        Ok(v) => {
+            let _ = std::fs::create_dir_all(paths.cache_dir());
+            let _ = std::fs::write(&cache, v.to_string());
+            v
+        }
+        // лимит запросов или нет сети — показываем сохранённый список
+        Err(e) => std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).ok_or(e)?,
+    };
     let mut out = Vec::new();
     for r in v.as_array().cloned().unwrap_or_default() {
         if !r["tag_name"].as_str().unwrap_or("").starts_with("pack-") {
