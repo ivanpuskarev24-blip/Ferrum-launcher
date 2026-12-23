@@ -266,4 +266,6 @@ pub const EN: &[(&str, &str)] = &[
     ("размер файла не совпал для {}: ожидалось {}, получено {}", "file size mismatch for {}: expected {}, got {}"),
     ("скачанный файл не является программой — установка отменена", "the downloaded file is not a program — installation cancelled"),
     ("файл контрольной суммы повреждён — установка отменена", "the checksum file is corrupted — installation cancelled"),
+    (" · Сервис Gemini перегружен, это временно — попробуйте позже", " · The Gemini service is overloaded; this is temporary, try again later"),
+    ("Нужна Java {}, её нет на компьютере, а скачать не удалось (проверьте интернет): {}. Установите Java {} или укажите путь к ней в «Настройках»", "Java {} is required but not installed, and downloading failed (check your internet): {}. Install Java {} or set its path in Settings"),
 ];

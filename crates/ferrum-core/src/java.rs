@@ -89,6 +89,25 @@ pub fn discover(runtimes_dir: &Path) -> Vec<JavaInstall> {
     }
     #[cfg(not(windows))]
     find_in_root(Path::new("/usr/lib/jvm"), 2, &mut cands);
+    // Java, которую уже скачал официальный лаунчер Minecraft: работает и без интернета
+    #[cfg(windows)]
+    {
+        if let Some(a) = std::env::var_os("APPDATA") {
+            find_in_root(&Path::new(&a).join(".minecraft").join("runtime"), 5, &mut cands);
+        }
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            let l = Path::new(&l);
+            find_in_root(&l.join("Programs").join("Eclipse Adoptium"), 2, &mut cands);
+            if let Ok(rd) = std::fs::read_dir(l.join("Packages")) {
+                for e in rd.flatten() {
+                    if e.file_name().to_string_lossy().starts_with("Microsoft.4297127D64EC6") {
+                        find_in_root(&e.path().join("LocalCache").join("Local").join("runtime"), 5, &mut cands);
+                    }
+                }
+            }
+        }
+        find_in_root(Path::new("C:\\Program Files\\Eclipse Foundation"), 2, &mut cands);
+    }
     find_in_root(runtimes_dir, 4, &mut cands);
 
     let mut seen = HashSet::new();
@@ -134,7 +153,18 @@ pub async fn ensure_java(
     if let Some(j) = choose(&installs, required) {
         return Ok(j.path.clone());
     }
-    download_adoptium(paths, c, required, progress).await
+    match download_adoptium(paths, c, required, progress).await {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            // нет интернета или сервер недоступен: берём любую подходящую уже установленную Java новее нужной
+            if required > 8 {
+                if let Some(j) = installs.iter().filter(|j| j.major >= required).min_by_key(|j| j.major) {
+                    return Ok(j.path.clone());
+                }
+            }
+            Err(anyhow!("{}", crate::tf!("Нужна Java {}, её нет на компьютере, а скачать не удалось (проверьте интернет): {}. Установите Java {} или укажите путь к ней в «Настройках»", required, format!("{e:#}"), required)))
+        }
+    }
 }
 
 /// Скачивает JRE Temurin (только Windows). Java 16 заменяется на 17 (16 больше не выпускается).

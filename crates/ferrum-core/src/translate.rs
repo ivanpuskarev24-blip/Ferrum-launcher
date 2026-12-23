@@ -74,6 +74,26 @@ pub fn parse_array(text: &str) -> Result<Vec<String>> {
 }
 
 async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str, texts: &[String]) -> Result<Vec<String>> {
+    // перегрузка сервиса (5xx/429) обычно временная: повторяем с паузой, до четырёх попыток
+    let mut last = None;
+    for (i, m) in [model, model, model, model].iter().enumerate() {
+        match translate_once(c, key, m, lang, texts).await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let t = format!("{e:#}");
+                let transient = ["503", "502", "504", "500", "429"].iter().any(|c| t.contains(&format!("Gemini ответил {c}")) || t.contains(&format!("Gemini responded {c}")));
+                last = Some(e);
+                if !transient {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2 * (i as u64 + 1))).await;
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("{}", crate::i18n::tr("пустой ответ Gemini"))))
+}
+
+async fn translate_once(c: &reqwest::Client, key: &str, model: &str, lang: &str, texts: &[String]) -> Result<Vec<String>> {
     let prompt = format!(
         "Translate every string of the JSON array below into {lang}. Keep Minecraft mod, item, block, brand and proper names \
          in their usual form (do not translate names like Fabric, Forge, Sodium). Keep numbers, URLs and version numbers unchanged. \
@@ -111,6 +131,7 @@ async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str
         let hint = match status.as_u16() {
             400 | 401 | 403 => crate::i18n::tr(" · Возможные причины: ключ отключён или неверный (создайте новый на aistudio.google.com и вставьте в «Настройках»), либо Gemini недоступен в вашем регионе без VPN — тогда включите прокси в «Настройках» → «Сеть и скорость загрузки»"),
             429 => crate::i18n::tr(" · Превышен лимит бесплатных запросов, подождите минуту"),
+            500 | 502 | 503 | 504 => crate::i18n::tr(" · Сервис Gemini перегружен, это временно — попробуйте позже"),
             _ => String::new(),
         };
         bail!("{}", crate::tf!("Gemini ответил {}: {}{}", status, msg, hint));
