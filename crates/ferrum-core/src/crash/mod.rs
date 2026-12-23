@@ -2,6 +2,7 @@
 //! Правила основаны на типовых форматах логов Fabric/Forge/NeoForge/JVM и легко расширяются.
 pub mod analyze;
 pub mod apply;
+pub mod online;
 
 pub use analyze::{analyze, suspects};
 pub use apply::{apply_local, ApplyReport, RepairSettings};

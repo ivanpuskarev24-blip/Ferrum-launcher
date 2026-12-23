@@ -63,12 +63,20 @@ impl App {
             .map(|f| (f.title.clone(), f.details.clone(), f.confidence, f.actions.iter().map(describe).collect()))
             .collect();
         let report = st.report.clone();
+        let (ai, ai_busy) = (st.ai.clone(), st.ai_busy);
+        let target = st.target.clone();
+        let has_key = !self.core.config.gemini_key().is_empty();
+        let repo = self.core.config.github_repo.trim().to_string();
+        let (mut ask, mut send) = (false, false);
 
         let mut open = true;
         let (mut auto, mut all) = (false, false);
         let title = if is_server { tr("Сервер упал — починить") } else { tr("Игра упала — починить мод-пак") };
         egui::Window::new(title).open(&mut open).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).default_width(560.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                if findings.is_empty() {
+                    ui.label(tr("Причина не распознана. Спросите ИИ или отправьте отчёт автору."));
+                }
                 for (t, d, c, acts) in &findings {
                     let color = match c {
                         Confidence::High => theme::OK,
@@ -105,6 +113,27 @@ impl App {
                     ui.spinner();
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                if has_key && ui.add_enabled(!ai_busy, egui::Button::new(tr("Спросить ИИ"))).on_hover_text(tr("Отчёт (без имени пользователя и токенов) отправится в Google Gemini")).clicked() {
+                    ask = true;
+                }
+                if !repo.is_empty() && ui.button(tr("Отправить отчёт автору")).clicked() {
+                    send = true;
+                }
+                if ai_busy {
+                    ui.spinner();
+                }
+            });
+            if !repo.is_empty() {
+                ui.weak(tr("Откроется GitHub и папка с отчётом: перетащите файл в сообщение. Отчёт увидят все."));
+            }
+            if let Some(a) = &ai {
+                ui.separator();
+                ui.weak(tr("Ответ ИИ (может ошибаться):"));
+                egui::ScrollArea::vertical().id_salt("doctor_ai").max_height(200.0).show(ui, |ui| {
+                    ui.label(a);
+                });
+            }
             if let Some(r) = &report {
                 ui.separator();
                 for d in &r.done {
@@ -119,6 +148,33 @@ impl App {
                 ui.label(tr("Запустите снова и проверьте — если упадёт опять, доктор разберёт новый лог."));
             }
         });
+        let inst = match &target {
+            Target::Instance(id) => self.instances.iter().find(|i| &i.id == id).cloned(),
+            Target::Server(_) => None,
+        };
+        if ask {
+            if let Some(d) = self.doctor.as_mut() {
+                d.ai_busy = true;
+            }
+            let (core, n) = (self.core.clone(), self.notifier());
+            let console = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
+            let inst = inst.clone();
+            self.rt.spawn(async move {
+                let res = async {
+                    let path = ferrum_core::report::build(&core, inst.as_ref(), &console)?;
+                    let text = std::fs::read_to_string(path)?;
+                    let lang = if core.config.language == "en" { "English" } else { "Russian" };
+                    ferrum_core::translate::ask_crash(&core.http, &core.config.gemini_key(), &core.config.gemini_model, lang, &text).await
+                }
+                .await;
+                n.send(Msg::AiAnswer(res.map_err(|e: anyhow::Error| format!("{e:#}"))));
+            });
+        }
+        if send {
+            let title = format!("Crash report, Ferrum {}", ferrum_core::updater::current_version()).replace(' ', "%20").replace(',', "%2C");
+            ctx.open_url(egui::OpenUrl::new_tab(format!("https://github.com/{repo}/issues/new?title={title}")));
+            self.make_report(inst);
+        }
         if auto {
             self.doctor_apply(false);
         }

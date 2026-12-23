@@ -345,7 +345,10 @@ impl Core {
             max_memory_mb: max_memory_mb(),
             mods: scan::scan_dir(&game_dir.join("mods")),
         };
-        crash::analyze(&ctx, &crash::collect_inputs(&game_dir, exit_code, console))
+        let inputs = crash::collect_inputs(&game_dir, exit_code, console);
+        let mut plan = crash::analyze(&ctx, &inputs);
+        crash::online::apply(&mut plan, &crash::online::load(&self.paths), &inputs);
+        plan
     }
 
     pub fn analyze_server_crash(&self, entry: &ServerEntry, exit_code: Option<i32>, console: &str) -> RepairPlan {
@@ -360,7 +363,10 @@ impl Core {
             max_memory_mb: max_memory_mb(),
             mods: scan::scan_dir(&dir.join("mods")),
         };
-        crash::analyze(&ctx, &crash::collect_inputs(&dir, exit_code, console))
+        let inputs = crash::collect_inputs(&dir, exit_code, console);
+        let mut plan = crash::analyze(&ctx, &inputs);
+        crash::online::apply(&mut plan, &crash::online::load(&self.paths), &inputs);
+        plan
     }
 
     async fn finish_repair(

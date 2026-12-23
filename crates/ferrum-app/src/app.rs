@@ -74,9 +74,12 @@ pub struct DoctorState {
     pub plan: RepairPlan,
     pub report: Option<ApplyReport>,
     pub busy: bool,
+    pub ai: Option<String>,
+    pub ai_busy: bool,
 }
 
 pub enum Msg {
+    AiAnswer(Result<String, String>),
     McVersions(Result<Vec<String>, String>),
     LoaderVersions { loader: Loader, mc: String, res: Result<Vec<String>, String> },
     ChgLoaderVersions { id: String, res: Result<Vec<String>, String> },
@@ -1109,8 +1112,13 @@ impl App {
                 }
             }
             Msg::Plan { target, plan } => {
-                if !plan.is_empty() {
-                    self.doctor = Some(DoctorState { target, plan, report: None, busy: false });
+                // даже если причина не распознана — окно нужно: из него можно спросить ИИ и отправить отчёт
+                self.doctor = Some(DoctorState { target, plan, report: None, busy: false, ai: None, ai_busy: false });
+            }
+            Msg::AiAnswer(r) => {
+                if let Some(d) = self.doctor.as_mut() {
+                    d.ai_busy = false;
+                    d.ai = Some(r.unwrap_or_else(|e| e));
                 }
             }
             Msg::Repaired(r) => {
@@ -1470,6 +1478,8 @@ impl eframe::App for App {
         self.drain_messages();
         if !self.packs_boot {
             self.packs_boot = true;
+            let core = self.core.clone();
+            self.rt.spawn(async move { ferrum_core::crash::online::refresh(&core.paths, &core.http, &core.config.github_repo).await });
             if ferrum_core::packs::configured() && !self.packs_loaded && !self.packs_loading {
                 self.load_packs();
             }
