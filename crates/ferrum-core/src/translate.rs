@@ -73,6 +73,11 @@ pub fn parse_array(text: &str) -> Result<Vec<String>> {
     Ok(arr.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect())
 }
 
+fn is_transient(e: &anyhow::Error) -> bool {
+    let t = format!("{e:#}");
+    ["503", "502", "504", "500", "429"].iter().any(|c| t.contains(&format!("Gemini ответил {c}")) || t.contains(&format!("Gemini responded {c}")))
+}
+
 async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str, texts: &[String]) -> Result<Vec<String>> {
     // перегрузка сервиса (5xx/429) обычно временная: повторяем с паузой, до четырёх попыток
     let mut last = None;
@@ -80,8 +85,7 @@ async fn translate_batch(c: &reqwest::Client, key: &str, model: &str, lang: &str
         match translate_once(c, key, m, lang, texts).await {
             Ok(v) => return Ok(v),
             Err(e) => {
-                let t = format!("{e:#}");
-                let transient = ["503", "502", "504", "500", "429"].iter().any(|c| t.contains(&format!("Gemini ответил {c}")) || t.contains(&format!("Gemini responded {c}")));
+                let transient = is_transient(&e);
                 last = Some(e);
                 if !transient {
                     break;
@@ -158,7 +162,16 @@ pub async fn ask_crash(c: &reqwest::Client, key: &str, model: &str, lang: &str, 
          Answer in {lang}, briefly: the most likely cause, then numbered steps to fix it. Say honestly if you are not sure.\n\n{tail}"
     );
     let body = json!({ "contents": [{ "parts": [{ "text": prompt }] }], "generationConfig": { "temperature": 0.2 } });
-    let v = gemini_call(c, key, model, body).await?;
+    // как и в переводе: при перегрузке (5xx/429) повторяем до четырёх раз
+    let mut attempt = 0u64;
+    let v = loop {
+        attempt += 1;
+        match gemini_call(c, key, model, body.clone()).await {
+            Ok(v) => break v,
+            Err(e) if attempt < 4 && is_transient(&e) => tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await,
+            Err(e) => return Err(e),
+        }
+    };
     v["candidates"][0]["content"]["parts"][0]["text"].as_str().map(|s| s.to_string()).ok_or_else(|| anyhow!("{}", crate::i18n::tr("пустой ответ Gemini")))
 }
 
