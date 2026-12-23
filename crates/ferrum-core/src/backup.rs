@@ -98,15 +98,23 @@ fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn mtime_secs(p: &Path) -> u64 {
+    p.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Самое свежее изменение в папке; учитываются и папки (удаление файла меняет время папки).
 fn newest_mtime(dir: &Path) -> u64 {
-    let mut files = Vec::new();
-    walk_files(dir, &mut files);
-    files
-        .iter()
-        .filter_map(|f| f.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .max()
-        .unwrap_or(0)
+    let mut newest = mtime_secs(dir);
+    let Ok(rd) = fs::read_dir(dir) else { return newest };
+    for e in rd.flatten() {
+        let p = e.path();
+        match e.file_type() {
+            Ok(t) if t.is_dir() => newest = newest.max(newest_mtime(&p)),
+            Ok(t) if t.is_file() => newest = newest.max(mtime_secs(&p)),
+            _ => {}
+        }
+    }
+    newest
 }
 
 /// Нужна ли новая копия: миры менялись после последней копии (и вообще есть).
@@ -150,8 +158,8 @@ pub fn create_backup(dest_dir: &Path, label: &str, sources: &Sources) -> Result<
                 let Ok(mut src) = File::open(&f) else { continue };
                 let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
                 zw.start_file(format!("{name}/{rel}"), opts)?;
-                // файл мог измениться во время чтения — тогда просто копируем, что успели
-                let _ = io::copy(&mut src, &mut zw);
+                // ошибка чтения/записи — копия неполная, поэтому её не оставляем
+                io::copy(&mut src, &mut zw).with_context(|| tf!("не удалось скопировать {}", f.display()))?;
             }
         }
         zw.finish()?;

@@ -13,7 +13,9 @@ pub fn redact(s: &str) -> String {
     let users = regex::Regex::new(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s]+").unwrap();
     let s = users.replace_all(s, "${1}<user>");
     let tok = regex::Regex::new(r"(?i)(--accessToken\s+|access_token[=:]\s*|Bearer\s+)[A-Za-z0-9._\-]{8,}").unwrap();
-    tok.replace_all(&s, "${1}<hidden>").into_owned()
+    let s = tok.replace_all(&s, "${1}<hidden>");
+    let sec = regex::Regex::new(r"(?i)(-D[\w.\-]*(?:token|password|passwd|secret|key|auth)[\w.\-]*=)\S+").unwrap();
+    sec.replace_all(&s, "${1}<hidden>").into_owned()
 }
 
 fn tail(text: &str, n: usize) -> String {
@@ -52,8 +54,8 @@ pub fn build(core: &Core, inst: Option<&Instance>, console: &str) -> Result<Path
     };
     for i in targets {
         let _ = writeln!(r, "\n--- Сборка «{}» ---", i.name);
-        let _ = writeln!(r, "Minecraft {} | {} {} | память {:?} МБ | Java {:?}", i.mc_version, i.loader.label(), i.loader_version.clone().unwrap_or_default(), i.memory_mb, i.java_path);
-        let _ = writeln!(r, "JVM-аргументы: {}", i.jvm_args.clone().unwrap_or_default());
+        let _ = writeln!(r, "Minecraft {} | {} {} | память {:?} МБ | Java {:?}", i.mc_version, i.loader.label(), i.loader_version.clone().unwrap_or_default(), i.memory_mb, i.java_path.as_deref().map(redact));
+        let _ = writeln!(r, "JVM-аргументы: {}", redact(&i.jvm_args.clone().unwrap_or_default()));
         let mods = scan::scan_dir(&instance::mods_dir(&core.paths, &i.id));
         let on = mods.iter().filter(|m| m.enabled).count();
         let _ = writeln!(r, "Модов: {} (включено {})", mods.len(), on);
@@ -94,7 +96,8 @@ mod tests {
 
     #[test]
     fn redacts_user_and_tokens() {
-        let s = redact("C:\\Users\\Ivan\\AppData\\x --accessToken abcdef123456789 Bearer ABCDEFGH12345");
+        let s = redact("C:\\Users\\Ivan\\AppData\\x --accessToken abcdef123456789 Bearer ABCDEFGH12345 -Dapi.token=SECRETVALUE1");
+        assert!(!s.contains("SECRETVALUE1"), "{s}");
         assert!(!s.contains("Ivan") && !s.contains("abcdef123456789") && !s.contains("ABCDEFGH12345"), "{s}");
     }
 }

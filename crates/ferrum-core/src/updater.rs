@@ -153,15 +153,24 @@ pub async fn download_and_apply(c: &reqwest::Client, info: &UpdateInfo, progress
     let tmp = std::env::temp_dir().join(format!("ferrum-update-{}.exe", info.version));
     let _ = std::fs::remove_file(&tmp);
     http::download_file(c, &info.asset_url, &tmp, None, Some(progress)).await?;
-    if let Some(u) = &info.sha256_url {
-        let expected = parse_sha256_file(&http::get_text(c, u).await?);
-        if let Some(exp) = expected {
-            let got = file_sha256(&tmp)?;
-            if got != exp {
-                let _ = std::fs::remove_file(&tmp);
-                bail!("{}", crate::i18n::tr("контрольная сумма обновления не совпала — установка отменена"));
-            }
-        }
+    // Без опубликованной и корректной контрольной суммы обновление не ставится.
+    let Some(u) = &info.sha256_url else {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("{}", crate::i18n::tr("в релизе нет файла контрольной суммы — установка отменена"));
+    };
+    let Some(exp) = parse_sha256_file(&http::get_text(c, u).await?) else {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("{}", crate::i18n::tr("файл контрольной суммы повреждён — установка отменена"));
+    };
+    if file_sha256(&tmp)? != exp {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("{}", crate::i18n::tr("контрольная сумма обновления не совпала — установка отменена"));
+    }
+    // это должен быть исполняемый файл Windows
+    let mut magic = [0u8; 2];
+    if std::fs::File::open(&tmp).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic)).is_err() || &magic != b"MZ" {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("{}", crate::i18n::tr("скачанный файл не является программой — установка отменена"));
     }
     self_replace::self_replace(&tmp)?;
     let _ = std::fs::remove_file(&tmp);

@@ -375,7 +375,16 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
     let mut last: Option<anyhow::Error> = None;
     for url in &expand_urls(&job.urls) {
         match download_file(c, url, &job.dest, job.sha1.as_deref(), progress).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                // размер из манифеста должен совпасть с реальным (защита от обрезанных/подменённых файлов)
+                let got = std::fs::metadata(&job.dest).map(|m| m.len()).unwrap_or(0);
+                if job.size > 0 && got != job.size {
+                    let _ = std::fs::remove_file(&job.dest);
+                    last = Some(anyhow!("{}", crate::tf!("размер файла не совпал для {}: ожидалось {}, получено {}", job.dest.display(), job.size, got)));
+                    continue;
+                }
+                return Ok(());
+            }
             Err(e) => last = Some(e),
         }
     }

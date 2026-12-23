@@ -225,8 +225,12 @@ pub fn safe_rel(p: &str) -> Option<PathBuf> {
 
 /// Спецификация Modrinth разрешает качать только с этих хостов.
 pub fn host_allowed(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else { return false };
-    let host = rest.split(['/', ':']).next().unwrap_or("");
+    // Полноценный разбор URL: «https://cdn.modrinth.com:443@evil.example/» на деле ведёт на evil.example.
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || u.port().is_some_and(|p| p != 443) {
+        return false;
+    }
+    let Some(host) = u.host_str() else { return false };
     ["cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"].contains(&host)
 }
 
@@ -235,7 +239,10 @@ fn read_zip_text(archive: &Path, name: &str) -> Result<Option<String>> {
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).with_context(|| tr("файл не является zip-архивом"))?;
     let Ok(mut e) = zip.by_name(name) else { return Ok(None) };
     let mut buf = Vec::new();
-    e.read_to_end(&mut buf)?;
+    (&mut e).take(MAX_TEXT_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_TEXT_BYTES {
+        bail!("{}", tr("описание сборки слишком большое"));
+    }
     Ok(Some(String::from_utf8_lossy(&buf).trim_start_matches('\u{feff}').to_string()))
 }
 
@@ -251,12 +258,36 @@ pub fn inspect(archive: &Path) -> Result<PackSpec> {
 }
 
 /// Копирует содержимое папок overrides в папку игры (позднейший префикс перезаписывает ранний).
+pub const MAX_UNPACK_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+pub const MAX_UNPACK_FILES: usize = 60_000;
+pub const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Копирует с общим лимитом распакованного объёма (защита от zip-бомб).
+pub fn copy_limited<R: std::io::Read, W: std::io::Write>(r: &mut R, w: &mut W, budget: &mut u64) -> Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if (n as u64) > *budget {
+            bail!("{}", tr("архив распаковывается в слишком большой объём — отменено"));
+        }
+        *budget -= n as u64;
+        w.write_all(&buf[..n])?;
+    }
+}
+
 pub fn extract_overrides(archive: &Path, prefixes: &[String], dest: &Path) -> Result<usize> {
     let f = std::fs::File::open(archive)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f))?;
     let mut count = 0;
+    let mut budget = MAX_UNPACK_BYTES;
     for prefix in prefixes {
         for i in 0..zip.len() {
+            if count >= MAX_UNPACK_FILES {
+                bail!("{}", tr("в архиве слишком много файлов — отменено"));
+            }
             let mut e = zip.by_index(i)?;
             let name = e.name().map(|n| n.to_string()).unwrap_or_default();
             let Some(rest) = name.strip_prefix(prefix.as_str()) else { continue };
@@ -269,7 +300,7 @@ pub fn extract_overrides(archive: &Path, prefixes: &[String], dest: &Path) -> Re
                 std::fs::create_dir_all(p)?;
             }
             let mut o = std::fs::File::create(&out)?;
-            std::io::copy(&mut e, &mut o)?;
+            copy_limited(&mut e, &mut o, &mut budget)?;
             count += 1;
         }
     }
@@ -527,6 +558,10 @@ mod tests {
         assert!(!host_allowed("https://evil.example/x.jar"));
         assert!(!host_allowed("http://cdn.modrinth.com/x.jar"));
         assert!(!host_allowed("https://cdn.modrinth.com.evil.example/x.jar"));
+        assert!(!host_allowed("https://cdn.modrinth.com:443@evil.example/file.jar"));
+        assert!(!host_allowed("https://user:pw@cdn.modrinth.com/file.jar"));
+        assert!(!host_allowed("https://cdn.modrinth.com:8443/file.jar"));
+        assert!(host_allowed("https://cdn.modrinth.com:443/file.jar"));
     }
 
     #[test]

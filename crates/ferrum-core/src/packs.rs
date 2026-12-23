@@ -141,9 +141,14 @@ pub fn decrypt_file(src: &Path, dst: &Path, key: &[u8; 32]) -> Result<()> {
 fn add_dir(zw: &mut zip::ZipWriter<std::fs::File>, root: &Path, dir: &Path, count: &mut usize) -> Result<()> {
     for e in std::fs::read_dir(dir)?.flatten() {
         let path = e.path();
-        if path.is_dir() {
+        // символические ссылки не разворачиваем: иначе в сборку могут попасть чужие файлы
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
             add_dir(zw, root, &path, count)?;
-        } else if path.is_file() && !path.to_string_lossy().ends_with(".disabled") {
+        } else if ft.is_file() && !path.to_string_lossy().ends_with(".disabled") {
             let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             zw.start_file(rel, opts)?;
@@ -175,7 +180,11 @@ pub fn export_instance(paths: &Paths, inst: &Instance, meta: &PackMeta, out: &Pa
 pub fn extract_pack(zip_path: &Path, game_dir: &Path) -> Result<usize> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
     let mut n = 0;
+    let mut budget = crate::modpack::MAX_UNPACK_BYTES;
     for i in 0..z.len() {
+        if n >= crate::modpack::MAX_UNPACK_FILES {
+            bail!("{}", tr("в архиве слишком много файлов — отменено"));
+        }
         let mut f = z.by_index(i)?;
         if f.is_dir() {
             continue;
@@ -189,7 +198,7 @@ pub fn extract_pack(zip_path: &Path, game_dir: &Path) -> Result<usize> {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::io::copy(&mut f, &mut std::fs::File::create(&dest)?)?;
+        crate::modpack::copy_limited(&mut f, &mut std::fs::File::create(&dest)?, &mut budget)?;
         n += 1;
     }
     Ok(n)
@@ -321,7 +330,9 @@ pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedPro
     let z = zip_path.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let dest = crate::backup::backups_dir(&paths, &format!("mods-{id}"));
-        let _ = crate::backup::create_backup(&dest, "before-pack-update", &crate::backup::mods_sources(&paths, &id));
+        // без снимка модов обновление не начинаем: иначе при сбое сборку не вернуть
+        let snap = crate::backup::create_backup(&dest, "before-pack-update", &crate::backup::mods_sources(&paths, &id))
+            .map_err(|e| anyhow!("{}", tf!("не удалось сохранить снимок модов, обновление отменено: {}", e)))?;
         crate::backup::prune(&dest, 5);
         let gd = instance::game_dir(&paths, &id);
         for e in std::fs::read_dir(instance::mods_dir(&paths, &id))?.flatten() {
@@ -330,7 +341,15 @@ pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedPro
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        extract_pack(&z, &gd)?;
+        if let Err(e) = extract_pack(&z, &gd) {
+            // откат: возвращаем моды из снимка
+            let safety = crate::backup::backups_dir(&paths, &format!("safety-{id}"));
+            let rb = crate::backup::restore_backup(&snap.path, &crate::backup::instance_root(&paths, &id), &safety, &crate::backup::mods_sources(&paths, &id));
+            return Err(match rb {
+                Ok(()) => anyhow!("{}", tf!("обновление не удалось, моды возвращены: {}", e)),
+                Err(r) => anyhow!("{}", tf!("обновление не удалось ({}), и откат тоже: {}", e, r)),
+            });
+        }
         Ok(())
     })
     .await??;
