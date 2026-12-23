@@ -3,6 +3,9 @@ on:
   push:
     branches: [main, master]
   pull_request:
+permissions:
+  contents: read
+  checks: write
 jobs:
   test:
     strategy:
@@ -18,3 +21,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
       - name: Tests (core)
         run: cargo test -p ferrum-core
+      - name: Build whole workspace (app too)
+        run: cargo check --workspace
+      - name: Clippy (informational)
+        continue-on-error: true
+        run: cargo clippy --workspace -- -W clippy::all
+  audit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
