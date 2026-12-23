@@ -691,7 +691,7 @@ fn rule_extra2(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         break;
     }
     // зависание тика сущности/блока: берём id мода из отчёта о крахе
-    if re!(r"Ticking (entity|block entity|tile entity)|Exception ticking world|Exception in server tick loop").is_match(text) {
+    if re!(r"Ticking (entity|block entity|tile entity)|Exception ticking world").is_match(text) {
         let mut ids: Vec<String> = Vec::new();
         for c in re!(r"(?:Entity Type|Block Entity Type|Block Type|Block): (?:Block\{)?([a-z0-9_.\-]+):[a-z0-9_/.\-]+").captures_iter(text) {
             let ns = c[1].to_string();
@@ -805,6 +805,22 @@ fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
         }
     }
 
+    // --- мод сам сломан: его класс недоступен обработчику событий (IllegalAccessError на классе мода) ---
+    for c in re!(r"IllegalAccessError: tried to access (?:class|method|field) ([\w.$]+)").captures_iter(text) {
+        let class = c[1].replace('.', "/");
+        let owner = ctx.mods.iter().find(|m| m.enabled && m.packages.iter().any(|p| class.starts_with(p.as_str())));
+        if let Some(m) = owner {
+            out.push(finding(
+                "mod-bug-access",
+                tf!("Мод «{}» сломан: он обращается к закрытому классу", m.display_name()),
+                tf!("Ошибка в самом моде «{}» (класс {} недоступен для обработчика событий). Обновите мод до новой версии или отключите его.", m.display_name(), &c[1]),
+                Confidence::High,
+                vec![Action::DisableMod { file_name: m.file_name.clone(), why: tr("ошибка доступа к собственному классу").to_string() }],
+            ));
+            break;
+        }
+    }
+
     // --- мод-ядро (coremod) требует более новый ASM, чем даёт старый Forge ---
     if text.contains("NoSuchMethodError") && norm.contains("org/objectweb/asm") {
         let s = suspects(text, &ctx.mods);
@@ -826,7 +842,7 @@ fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
     }
 
     // --- мод собран под другую версию другого мода / игры ---
-    if !out.iter().any(|f| f.id == "old-asm") && re!(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|IncompatibleClassChangeError|AbstractMethodError)").is_match(text) {
+    if !out.iter().any(|f| f.id == "old-asm" || f.id == "mod-bug-access") && re!(r"java\.lang\.(NoSuchMethodError|NoSuchFieldError|IncompatibleClassChangeError|AbstractMethodError)").is_match(text) {
         let s = suspects(text, &ctx.mods);
         let names: Vec<String> = s.iter().take(3).map(|(m, _)| format!("«{}»", m.display_name())).collect();
         let who = if names.is_empty() { String::new() } else { tf!(" Подозреваемые: {}.", names.join(", ")) };
@@ -1210,5 +1226,15 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         c2.loader = Loader::Forge;
         let plan = analyze(&c2, &input("Caused by: java.lang.NoSuchMethodError: org.objectweb.asm.tree.MethodInsnNode.<init>(ILjava/lang/String;)V"));
         assert!(plan.findings.iter().any(|f| f.actions.contains(&Action::UpdateLoader { to: None })));
+    }
+
+    #[test]
+    fn mod_with_inaccessible_class_is_named() {
+        let c = ctx(GameSide::Client, vec![mk("multicore-helper.jar", "forcedmulticore", "1.0.8", &["com/example/forcedmulticore"])]);
+        let log = "Description: Exception in server tick loop\n\njava.lang.IllegalAccessError: tried to access class com.example.forcedmulticore.TntAchievementTracker from class cpw.mods.fml.common.eventhandler.ASMEventHandler_181_TntAchievementTracker_onEntityJoin_EntityJoinWorldEvent";
+        let plan = analyze(&c, &input(log));
+        assert!(plan.findings.iter().any(|f| f.id == "mod-bug-access"));
+        assert!(!plan.findings.iter().any(|f| f.id == "ticking" || f.id == "version-mismatch"));
+        assert!(has(&plan, &Action::DisableMod { file_name: "multicore-helper.jar".into(), why: "ошибка доступа к собственному классу".into() }));
     }
 }

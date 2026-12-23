@@ -252,4 +252,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Загрузчик: {}", "Loader: {}"),
     ("у чистой сборки нет загрузчика", "a vanilla pack has no loader"),
     ("Установка загрузчика", "Installing the loader"),
+    ("Мод «{}» сломан: он обращается к закрытому классу", "Mod \"{}\" is broken: it accesses a non-public class"),
+    ("Ошибка в самом моде «{}» (класс {} недоступен для обработчика событий). Обновите мод до новой версии или отключите его.", "A bug in the mod \"{}\" itself (class {} is not accessible to the event handler). Update the mod to a newer version or disable it."),
+    ("ошибка доступа к собственному классу", "access error on its own class"),
 ];
