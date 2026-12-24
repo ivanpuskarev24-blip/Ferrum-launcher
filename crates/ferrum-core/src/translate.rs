@@ -31,7 +31,19 @@ impl Backup {
 
     pub async fn chat(&self, c: &reqwest::Client, prompt: &str) -> Result<String> {
         let body = json!({ "model": self.model, "messages": [{ "role": "user", "content": prompt }], "temperature": 0.2, "max_tokens": 4000 });
-        let resp = c.post(self.endpoint()?).bearer_auth(&self.key).timeout(std::time::Duration::from_secs(120)).json(&body).send().await?;
+        let url = self.endpoint()?;
+        // 429/5xx — ограничение частоты или перегрузка: ждём и повторяем
+        let mut attempt = 0u64;
+        let resp = loop {
+            attempt += 1;
+            let resp = c.post(&url).bearer_auth(&self.key).timeout(std::time::Duration::from_secs(120)).json(&body).send().await?;
+            let s = resp.status();
+            if attempt >= 4 || !(s.as_u16() == 429 || s.is_server_error()) {
+                break resp;
+            }
+            let wait = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
+            tokio::time::sleep(std::time::Duration::from_secs(wait.unwrap_or(10 * attempt).min(60))).await;
+        };
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
@@ -214,7 +226,20 @@ async fn gemini_call(c: &reqwest::Client, key: &str, model: &str, body: Value) -
     Ok(v)
 }
 
-/// Спрашивает у Gemini причину краша по диагностическому отчёту (отчёт уже очищен от имён и токенов).
+/// Бесплатные тарифы ограничивают объём запроса: оставляем начало (сборка, моды) и конец (ошибки).
+fn shorten(text: &str) -> String {
+    const HEAD: usize = 4_000;
+    const TAIL: usize = 10_000;
+    let n = text.chars().count();
+    if n <= HEAD + TAIL {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(HEAD).collect();
+    let tail: String = text.chars().skip(n - TAIL).collect();
+    format!("{head}\n[...]\n{tail}")
+}
+
+/// Спрашивает у ИИ причину краша по диагностическому отчёту.
 pub async fn ask_crash(c: &reqwest::Client, key: &str, model: &str, backup: &Backup, lang: &str, report: &str) -> Result<String> {
     let skip = report.chars().count().saturating_sub(30_000);
     let tail: String = report.chars().skip(skip).collect();
@@ -223,11 +248,11 @@ pub async fn ask_crash(c: &reqwest::Client, key: &str, model: &str, backup: &Bac
          Answer in {lang}, briefly: the most likely cause, then numbered steps to fix it. Say honestly if you are not sure.\n\n{tail}"
     );
     if key.is_empty() {
-        return backup.chat(c, &prompt).await;
+        return backup.chat(c, &shorten(&prompt)).await;
     }
     match gemini_crash(c, key, model, &prompt).await {
         Ok(v) => Ok(v),
-        Err(g) if backup.ready() => backup.chat(c, &prompt).await.map_err(|b| anyhow!("{g:#}; {b:#}")),
+        Err(g) if backup.ready() => backup.chat(c, &shorten(&prompt)).await.map_err(|b| anyhow!("{g:#}; {b:#}")),
         Err(g) => Err(g),
     }
 }
@@ -292,6 +317,13 @@ mod tests {
         assert!(b.endpoint().is_err());
         b.url = "https://x/v1/".into();
         assert_eq!(b.endpoint().unwrap(), "https://x/v1/chat/completions");
+    }
+
+    #[test]
+    fn shorten_keeps_both_ends() {
+        let t = format!("start{}end", "x".repeat(30_000));
+        let s = shorten(&t);
+        assert!(s.starts_with("start") && s.ends_with("end") && s.len() < 15_000);
     }
 
     #[test]
