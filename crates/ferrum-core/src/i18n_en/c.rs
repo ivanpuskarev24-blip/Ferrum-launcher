@@ -268,4 +268,8 @@ pub const EN: &[(&str, &str)] = &[
     ("файл контрольной суммы повреждён — установка отменена", "the checksum file is corrupted — installation cancelled"),
     (" · Сервис Gemini перегружен, это временно — попробуйте позже", " · The Gemini service is overloaded; this is temporary, try again later"),
     ("Нужна Java {}, её нет на компьютере, а скачать не удалось (проверьте интернет): {}. Установите Java {} или укажите путь к ней в «Настройках»", "Java {} is required but not installed, and downloading failed (check your internet): {}. Install Java {} or set its path in Settings"),
+    ("адрес запасного ИИ должен начинаться с https://", "the backup AI address must start with https://"),
+    ("запасной ИИ ответил {}: {}", "the backup AI answered {}: {}"),
+    ("запасной ИИ вернул пустой ответ", "the backup AI returned an empty answer"),
+    ("запасной ИИ вернул {} строк вместо {}", "the backup AI returned {} strings instead of {}"),
 ];

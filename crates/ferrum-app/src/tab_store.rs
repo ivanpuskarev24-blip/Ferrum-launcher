@@ -805,7 +805,7 @@ impl App {
         let icon = d.project.icon_url.clone().and_then(|u| self.store_icon(&u));
         let (mut close, mut install, mut install_pack) = (false, None::<StoreFile>, None::<StoreFile>);
         let mut translate = false;
-        let has_gemini = !self.core.config.gemini_key().is_empty();
+        let has_gemini = self.core.config.has_ai();
         let idle = self.busy == 0;
         let is_pack = d.kind == ProjectKind::Modpack;
         ui.horizontal(|ui| {
@@ -994,11 +994,11 @@ impl App {
             if let Some(Ok(blocks)) = d.body.clone() {
                 d.translating = true;
                 let c = &self.core.config;
-                let (http, key, model, n) = (self.core.http.clone(), c.gemini_key(), c.gemini_model.clone(), self.notifier());
+                let (http, key, model, backup, n) = (self.core.http.clone(), c.gemini_key(), c.gemini_model.clone(), c.backup_ai(), self.notifier());
                 let lang = if crate::i18n::is_en() { "English" } else { "Russian" };
                 let (source, id) = (d.project.source, d.project.id.clone());
                 self.rt.spawn(async move {
-                    let res = ferrum_core::translate::translate_blocks(&http, &key, &model, lang, &blocks).await.map_err(|e| format!("{e:#}"));
+                    let res = ferrum_core::translate::translate_blocks(&http, &key, &model, &backup, lang, &blocks).await.map_err(|e| format!("{e:#}"));
                     n.send(Msg::DetailTranslated { source, id, res });
                 });
             }

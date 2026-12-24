@@ -65,7 +65,7 @@ impl App {
         let report = st.report.clone();
         let (ai, ai_busy) = (st.ai.clone(), st.ai_busy);
         let target = st.target.clone();
-        let has_key = !self.core.config.gemini_key().is_empty();
+        let has_key = self.core.config.has_ai();
         let repo = self.core.config.github_repo.trim().to_string();
         let (mut ask, mut send) = (false, false);
 
@@ -114,7 +114,7 @@ impl App {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                if has_key && ui.add_enabled(!ai_busy, egui::Button::new(tr("Спросить ИИ"))).on_hover_text(tr("Отчёт (без имени пользователя и токенов) отправится в Google Gemini")).clicked() {
+                if has_key && ui.add_enabled(!ai_busy, egui::Button::new(tr("Спросить ИИ"))).on_hover_text(tr("Отчёт (без имени пользователя и токенов) отправится в ИИ: Google Gemini или запасной")).clicked() {
                     ask = true;
                 }
                 if !repo.is_empty() && ui.button(tr("Отправить отчёт автору")).clicked() {
@@ -164,7 +164,7 @@ impl App {
                     let path = ferrum_core::report::build(&core, inst.as_ref(), &console)?;
                     let text = std::fs::read_to_string(path)?;
                     let lang = if core.config.language == "en" { "English" } else { "Russian" };
-                    ferrum_core::translate::ask_crash(&core.http, &core.config.gemini_key(), &core.config.gemini_model, lang, &text).await
+                    ferrum_core::translate::ask_crash(&core.http, &core.config.gemini_key(), &core.config.gemini_model, &core.config.backup_ai(), lang, &text).await
                 }
                 .await;
                 n.send(Msg::AiAnswer(res.map_err(|e: anyhow::Error| format!("{e:#}"))));

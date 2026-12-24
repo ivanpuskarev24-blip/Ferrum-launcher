@@ -110,6 +110,18 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_model).desired_width(380.0));
             ui.end_row();
 
+            ui.label(tr("Запасной ИИ: ключ"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_key).password(true).hint_text(tr("если Gemini не отвечает (необязательно)")).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Запасной ИИ: адрес"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_url).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(tr("Запасной ИИ: модель"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_model).desired_width(380.0));
+            ui.end_row();
+
             ui.label(tr("Репозиторий для обновлений"));
             ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.github_repo).hint_text(tr("владелец/репозиторий")).desired_width(380.0));
             ui.end_row();
@@ -138,6 +150,20 @@ impl App {
                 None => {}
             }
         });
+        // проверяются значения из полей, даже ещё не сохранённые
+        let d = &self.cfg_draft;
+        let ai = ferrum_core::translate::Backup { url: d.ai_url.trim().into(), model: d.ai_model.trim().into(), key: d.ai_key.trim().into() };
+        if ui.add_enabled(self.busy == 0 && ai.ready(), egui::Button::new(tr("Проверить запасной ИИ"))).clicked() {
+            self.begin(tr("Проверка запасного ИИ"));
+            let (http, n) = (self.core.http.clone(), self.notifier());
+            self.rt.spawn(async move {
+                let res = match ai.chat(&http, "Reply with one word: OK").await {
+                    Ok(_) => Ok(tr("Запасной ИИ работает")),
+                    Err(e) => Err(format!("{e:#}")),
+                };
+                n.send(Msg::TaskFinished(res));
+            });
+        }
         ui.separator();
         ui.label(tr("Сеть и скорость загрузки"));
         ui.horizontal(|ui| {

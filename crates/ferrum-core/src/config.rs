@@ -32,6 +32,10 @@ pub struct Config {
     /// Ключ Gemini API для перевода описаний проектов (бесплатный, aistudio.google.com).
     pub gemini_api_key: String,
     pub gemini_model: String,
+    /// Запасной ИИ с OpenAI-совместимым API (Cloud.ru и т. п.): включается, когда Gemini не отвечает.
+    pub ai_url: String,
+    pub ai_model: String,
+    pub ai_key: String,
     /// Общие настройки игры (options.txt) для всех сборок.
     pub share_options: bool,
     /// Имя автора и токен GitHub для публикации авторских сборок (нужны только автору).
@@ -78,6 +82,9 @@ impl Default for Config {
             language: "ru".into(),
             gemini_api_key: String::new(),
             gemini_model: DEFAULT_GEMINI_MODEL.into(),
+            ai_url: "https://foundation-models.api.cloud.ru/v1".into(),
+            ai_model: "GigaChat/GigaChat-4-708B-A41".into(),
+            ai_key: String::new(),
             share_options: true,
             packs_author: String::new(),
             friends_online: true,
@@ -100,6 +107,15 @@ impl Config {
         if own.is_empty() { BUILTIN_CURSEFORGE_KEY.trim().to_string() } else { own.to_string() }
     }
     /// Ключ Gemini: свой из настроек, иначе вшитый.
+    pub fn backup_ai(&self) -> crate::translate::Backup {
+        crate::translate::Backup { url: self.ai_url.trim().into(), model: self.ai_model.trim().into(), key: self.ai_key.trim().into() }
+    }
+
+    /// Настроен хотя бы один ИИ.
+    pub fn has_ai(&self) -> bool {
+        !self.gemini_key().is_empty() || self.backup_ai().ready()
+    }
+
     pub fn gemini_key(&self) -> String {
         let own = self.gemini_api_key.trim();
         if own.is_empty() { BUILTIN_GEMINI_KEY.trim().to_string() } else { own.to_string() }
