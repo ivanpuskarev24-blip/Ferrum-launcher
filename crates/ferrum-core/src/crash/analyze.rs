@@ -652,6 +652,7 @@ fn rule_early(ctx: &CrashContext, text: &str, exit_code: Option<i32>, out: &mut 
 
 /// Часто встречающиеся библиотеки-моды: фрагмент имени класса → (id для проверки, slug в магазине, название).
 const LIB_CLASSES: &[(&str, &str, &str, &str)] = &[
+    ("com/gtnewhorizon/gtnhlib", "gtnhlib", "gtnhlib", "GTNHLib"),
     ("dev/architectury", "architectury", "architectury-api", "Architectury API"),
     ("me/shedaniel/clothconfig2", "cloth_config", "cloth-config", "Cloth Config API"),
     ("software/bernie/geckolib", "geckolib", "geckolib", "GeckoLib"),
@@ -778,6 +779,30 @@ fn rule_extra(ctx: &CrashContext, text: &str, out: &mut Vec<Finding>) {
                 tr("Для Fabric-модов почти всегда нужен Fabric API."),
                 Confidence::High,
                 vec![Action::InstallDependency { mod_id: "fabric-api".into(), required_by: None }],
+            ));
+        }
+    }
+    // старый GTNHMixins (1.7.10): в нём нет классов builders, нужных новым модам — меняем на UniMixins
+    if norm.contains("com/gtnewhorizon/gtnhmixins/builders/") {
+        let mut actions: Vec<Action> = ctx
+            .mods
+            .iter()
+            .filter(|m| {
+                let f = m.file_name.to_lowercase();
+                f.contains("gtnhmixins") && !f.contains("unimixins")
+            })
+            .map(|m| Action::DisableMod { file_name: m.file_name.clone(), why: tr("старый загрузчик миксинов, его заменяет UniMixins").to_string() })
+            .collect();
+        if !ctx.mods.iter().any(|m| m.file_name.to_lowercase().contains("unimixins")) {
+            actions.push(Action::InstallDependency { mod_id: "unimixins".into(), required_by: None });
+        }
+        if !actions.is_empty() {
+            out.push(finding(
+                "old-gtnhmixins",
+                tr("Устарел GTNHMixins: нужен UniMixins"),
+                tr("Модам нужна более новая версия загрузчика миксинов. Лаунчер отключит старый GTNHMixins и установит UniMixins."),
+                Confidence::High,
+                actions,
             ));
         }
     }
@@ -1236,5 +1261,16 @@ Failed loading config file coolmod-common.toml of type COMMON for modid coolmod"
         assert!(plan.findings.iter().any(|f| f.id == "mod-bug-access"));
         assert!(!plan.findings.iter().any(|f| f.id == "ticking" || f.id == "version-mismatch"));
         assert!(has(&plan, &Action::DisableMod { file_name: "multicore-helper.jar".into(), why: "ошибка доступа к собственному классу".into() }));
+    }
+
+    #[test]
+    fn missing_gtnhlib_and_old_gtnhmixins() {
+        let text = "Caused by: java.lang.NoClassDefFoundError: com/gtnewhorizon/gtnhlib/config/ConfigException\n\
+                    Caused by: java.lang.NoClassDefFoundError: com/gtnewhorizon/gtnhmixins/builders/IMixins\n";
+        let plan = analyze(&ctx(GameSide::Client, vec![mk("gtnhmixins-2.1.2.jar", "gtnhmixins", "2.1.2", &[])]), &input(text));
+        for id in ["gtnhlib", "unimixins"] {
+            assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::InstallDependency { mod_id, .. } if mod_id == id)), "{id}");
+        }
+        assert!(plan.auto_actions().iter().any(|a| matches!(a, Action::DisableMod { file_name, .. } if file_name == "gtnhmixins-2.1.2.jar")));
     }
 }

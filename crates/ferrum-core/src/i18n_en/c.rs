@@ -272,4 +272,7 @@ pub const EN: &[(&str, &str)] = &[
     ("запасной ИИ ответил {}: {}", "the backup AI answered {}: {}"),
     ("запасной ИИ вернул пустой ответ", "the backup AI returned an empty answer"),
     ("запасной ИИ вернул {} строк вместо {}", "the backup AI returned {} strings instead of {}"),
+    ("старый загрузчик миксинов, его заменяет UniMixins", "old mixin loader, replaced by UniMixins"),
+    ("Устарел GTNHMixins: нужен UniMixins", "GTNHMixins is outdated: UniMixins is needed"),
+    ("Модам нужна более новая версия загрузчика миксинов. Лаунчер отключит старый GTNHMixins и установит UniMixins.", "The mods need a newer mixin loader. The launcher will disable the old GTNHMixins and install UniMixins."),
 ];
