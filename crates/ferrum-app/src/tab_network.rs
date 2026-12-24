@@ -23,7 +23,10 @@ impl App {
             let (wtx, mut wrx) = mpsc::unbounded_channel();
             tokio::spawn(lan::listen(wtx, stop_rx));
             while let Some(w) = wrx.recv().await {
-                n.send(Msg::LanWorld(w));
+                // собственный маячок «мир друга» не предлагаем открывать другу обратно
+                if !w.motd.starts_with("Ferrum: ") {
+                    n.send(Msg::LanWorld(w));
+                }
             }
         });
     }

@@ -45,9 +45,10 @@ impl App {
         ui.small(tr("Друг видит вас в сети, только если вы добавили друг друга по кодам. Соединение идёт напрямую между компьютерами или через ретранслятор."));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Ваш код:"));
-            ui.monospace(&my_code);
+            let shown = self.presence.as_ref().map_or_else(|| my_code.clone(), |p| p.my_code.clone());
+            ui.monospace(shown.chars().take(24).collect::<String>() + "…");
             if ui.button(tr("Копировать")).clicked() {
-                ui.ctx().copy_text(my_code.clone());
+                ui.ctx().copy_text(shown);
                 self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
             }
         });
@@ -80,12 +81,20 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.friend_code).hint_text(tr("Код друга")).desired_width(300.0));
             ui.add(egui::TextEdit::singleline(&mut self.friend_name).hint_text(tr("Имя (как показывать)")).desired_width(150.0));
             if ui.add_enabled(!self.friend_code.trim().is_empty(), egui::Button::new(tr("Добавить"))).clicked() {
-                match friends::parse_code(&self.friend_code) {
+                let full = self.friend_code.trim().to_string();
+                match friends::parse_code(&full) {
                     Ok(id) if id == my_code => self.friend_msg = Some(tr("Это ваш собственный код").to_string()),
-                    Ok(id) if self.friends.iter().any(|f| f.id == id) => self.friend_msg = Some(tr("Этот друг уже в списке").to_string()),
+                    Ok(id) if self.friends.iter().any(|f| f.id == id) => {
+                        // повторное добавление обновляет адрес друга
+                        for f in self.friends.iter_mut().filter(|f| f.id == id) {
+                            f.addr = full.clone();
+                        }
+                        let _ = friends::save_friends(&self.core.paths, &self.friends);
+                        self.friend_msg = Some(tr("Этот друг уже в списке").to_string());
+                    }
                     Ok(id) => {
                         let name = if self.friend_name.trim().is_empty() { tf!("Друг {}", self.friends.len() + 1) } else { self.friend_name.trim().to_string() };
-                        self.friends.push(Friend { id, name });
+                        self.friends.push(Friend { id, name, addr: full.clone() });
                         let _ = friends::save_friends(&self.core.paths, &self.friends);
                         if let Some(p) = &self.presence {
                             p.set_friends(self.friends.iter().map(|f| f.id.clone()).collect());

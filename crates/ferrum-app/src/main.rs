@@ -28,7 +28,7 @@ fn main() -> eframe::Result {
     i18n::init();
     let rt = Arc::new(tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("не удалось создать runtime"));
     let _guard = rt.enter();
-    let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1180.0, 760.0]).with_min_inner_size([900.0, 560.0]).with_title("Ferrum Launcher");
+    let mut viewport = eframe::egui::ViewportBuilder::default().with_inner_size([1040.0, 640.0]).with_min_inner_size([820.0, 500.0]).with_clamp_size_to_monitor_size(true).with_title("Ferrum Launcher");
     // иконка окна (панель задач/заголовок); иконка самого .exe встраивается в build.rs
     if let Some(([w, h], rgba)) = ferrum_core::instance::decode_thumbnail(include_bytes!("../assets/icon.png"), 256) {
         viewport = viewport.with_icon(eframe::egui::IconData { rgba, width: w as u32, height: h as u32 });

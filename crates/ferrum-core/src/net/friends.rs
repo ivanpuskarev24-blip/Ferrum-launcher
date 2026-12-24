@@ -22,6 +22,9 @@ pub struct Friend {
     pub id: String,
     /// Имя, которое вы дали другу.
     pub name: String,
+    /// Длинный код с адресом ретранслятора: с ним друг находится и без поиска по DNS.
+    #[serde(default)]
+    pub addr: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -77,12 +80,14 @@ pub fn my_code(paths: &Paths) -> String {
 }
 
 pub fn parse_code(s: &str) -> Result<String> {
-    let id: EndpointId = s.trim().parse().map_err(|_| anyhow!("{}", crate::i18n::tr("некорректный код друга")))?;
-    Ok(id.to_string())
+    let addr = super::tunnel::parse_ticket(s).map_err(|_| anyhow!("{}", crate::i18n::tr("некорректный код друга")))?;
+    Ok(addr.id.to_string())
 }
 
 pub struct Presence {
     pub my_id: String,
+    /// Что отправлять другу: ключ вместе с адресом ретранслятора.
+    pub my_code: String,
     state: Arc<Mutex<HashMap<String, FriendState>>>,
     me: Arc<Mutex<Hello>>,
     friends: Arc<Mutex<HashSet<String>>>,
@@ -94,7 +99,7 @@ fn now() -> u64 {
 }
 
 async fn ask(ep: &Endpoint, target: impl Into<iroh::EndpointAddr>, me: &Hello) -> Result<(Hello, Option<(PathKind, u32)>)> {
-    let conn = tokio::time::timeout(Duration::from_secs(10), ep.connect(target, FRIENDS_ALPN)).await.map_err(|_| anyhow!("timeout"))??;
+    let conn = tokio::time::timeout(Duration::from_secs(20), ep.connect(target, FRIENDS_ALPN)).await.map_err(|_| anyhow!("timeout"))??;
     let (mut send, mut recv) = conn.open_bi().await?;
     send.write_all(&serde_json::to_vec(me)?).await?;
     send.finish()?;
@@ -131,6 +136,9 @@ impl Presence {
             .await
             .map_err(|e| anyhow!("{}", crate::tf!("не удалось запустить P2P-узел: {}", e)))?;
         let my_id = ep.id().to_string();
+        let _ = tokio::time::timeout(Duration::from_secs(8), ep.online()).await;
+        let my_code = super::tunnel::encode_ticket(&ep.addr());
+        let book = paths.clone();
         let state: Arc<Mutex<HashMap<String, FriendState>>> = Arc::default();
         let me = Arc::new(Mutex::new(Hello { name: name.to_string(), status: String::new() }));
         let friends: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(load_friends(paths).into_iter().map(|f| f.id).collect()));
@@ -163,11 +171,13 @@ impl Presence {
                 loop {
                     let ids: Vec<String> = friends.lock().unwrap().iter().cloned().collect();
                     let hello = me.lock().unwrap().clone();
+                    let addrs: HashMap<String, String> = load_friends(&book).into_iter().map(|f| (f.id, f.addr)).collect();
                     let mut set = tokio::task::JoinSet::new();
                     for id in ids {
                         let (ep, hello) = (ep.clone(), hello.clone());
+                        let known = addrs.get(&id).filter(|a| !a.is_empty()).and_then(|a| super::tunnel::parse_ticket(a).ok());
                         set.spawn(async move {
-                            let r = match id.parse::<EndpointId>() {
+                            let r = match known.map(Ok).unwrap_or_else(|| id.parse::<EndpointId>().map(Into::into)) {
                                 Ok(target) => ask(&ep, target, &hello).await,
                                 Err(_) => Err(anyhow!("bad id")),
                             };
@@ -201,7 +211,7 @@ impl Presence {
                 ep.close().await;
             });
         }
-        Ok(Presence { my_id, state, me, friends, stop: stop_tx })
+        Ok(Presence { my_id, my_code, state, me, friends, stop: stop_tx })
     }
 
     pub fn set_me(&self, name: &str, status: &str) {
@@ -233,7 +243,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("ferrum-friends-{}", std::process::id()));
         let paths = Paths::at(&base);
         assert!(load_friends(&paths).is_empty());
-        let list = vec![Friend { id: my_code(&paths), name: "Вася".into() }];
+        let list = vec![Friend { id: my_code(&paths), name: "Вася".into(), addr: String::new() }];
         save_friends(&paths, &list).unwrap();
         assert_eq!(load_friends(&paths), list);
         assert_eq!(my_code(&paths), my_code(&paths));

@@ -161,7 +161,12 @@ async fn serve(conn: iroh::endpoint::Connection, local_port: u16, active: Arc<At
         let Ok((send, recv)) = conn.accept_bi().await else { break };
         let act = active.clone();
         tokio::spawn(async move {
-            if let Ok(tcp) = TcpStream::connect(("127.0.0.1", local_port)).await {
+            // мир может слушать только IPv6 — пробуем оба адреса
+            let tcp = match TcpStream::connect(("127.0.0.1", local_port)).await {
+                Ok(t) => Ok(t),
+                Err(_) => TcpStream::connect(("::1", local_port)).await,
+            };
+            if let Ok(tcp) = tcp {
                 let _ = tcp.set_nodelay(true); // Minecraft шлёт мелкие пакеты — не копим их
                 act.fetch_add(1, Ordering::Relaxed);
                 let (tr, tw) = tcp.into_split();
@@ -214,8 +219,12 @@ pub async fn host(local_port: u16) -> Result<TunnelHost> {
 pub async fn join_with(ep: Endpoint, addr: impl Into<EndpointAddr>, listen_port: u16) -> Result<TunnelJoin> {
     let addr: EndpointAddr = addr.into();
     let mut conn = connect_retry(&ep, &addr, 3).await?;
-    let listener = TcpListener::bind(("127.0.0.1", listen_port))
-        .await
+    // выбранный порт занят — берём любой свободный, адрес всё равно показывается на экране
+    let bound = match TcpListener::bind(("127.0.0.1", listen_port)).await {
+        Ok(l) => Ok(l),
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await,
+    };
+    let listener = bound
         .with_context(|| tf!("порт {} на этом компьютере занят", listen_port))?;
     let local_addr = listener.local_addr()?;
     let alive = Arc::new(AtomicBool::new(true));

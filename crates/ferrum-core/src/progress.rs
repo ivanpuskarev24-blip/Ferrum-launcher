@@ -11,6 +11,7 @@ pub struct Progress {
     files_done: AtomicU64,
     label: Mutex<String>,
     started: Mutex<Option<Instant>>,
+    parent: Option<Arc<Progress>>,
 }
 
 pub type SharedProgress = Arc<Progress>;
@@ -54,6 +55,24 @@ impl Progress {
     }
     pub fn add_done(&self, n: u64) {
         self.done.fetch_add(n, Ordering::Relaxed);
+        if let Some(p) = &self.parent {
+            p.add_done(n);
+        }
+    }
+    /// Счётчик одной попытки загрузки: байты видны и в общем, а неудачную попытку можно вычесть.
+    pub fn child(parent: Option<&SharedProgress>) -> SharedProgress {
+        Arc::new(Progress { parent: parent.cloned(), ..Progress::default() })
+    }
+    pub fn done_bytes(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+    pub fn rollback(&self) {
+        let mine = self.done.swap(0, Ordering::Relaxed);
+        let mut p = self.parent.clone();
+        while let Some(x) = p {
+            x.done.fetch_sub(mine, Ordering::Relaxed);
+            p = x.parent.clone();
+        }
     }
     pub fn add_files(&self, n: u64) {
         self.files_total.fetch_add(n, Ordering::Relaxed);
@@ -102,6 +121,16 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_attempt_is_not_counted_twice() {
+        let p = Progress::new();
+        let a = Progress::child(Some(&p));
+        a.add_done(40);
+        assert_eq!(p.done_bytes(), 40);
+        a.rollback();
+        assert_eq!(p.done_bytes(), 0);
+    }
 
     #[test]
     fn fraction_uses_the_smaller_estimate() {

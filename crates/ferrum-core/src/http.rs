@@ -59,6 +59,8 @@ pub fn set_mirror_mode(mode: &str) {
 }
 
 const BMCL: &str = "https://bmclapi2.bangbang93.com";
+/// Зеркало файлов модов (то же, что использует HMCL).
+const MCIM: &str = "https://mod.mcimirror.top";
 
 /// Адрес на зеркале BMCLAPI для известных хостов Mojang, Forge и Fabric; для остальных `None`.
 pub fn mirror_url(url: &str) -> Option<String> {
@@ -69,6 +71,7 @@ pub fn mirror_url(url: &str) -> Option<String> {
         "resources.download.minecraft.net" => "/assets",
         "libraries.minecraft.net" | "maven.minecraftforge.net" | "maven.fabricmc.net" => "/maven",
         "meta.fabricmc.net" => "/fabric-meta",
+        "cdn.modrinth.com" | "edge.forgecdn.net" | "mediafilez.forgecdn.net" => return Some(format!("{MCIM}{path}")),
         _ => return None,
     };
     Some(format!("{BMCL}{prefix}{path}"))
@@ -334,9 +337,11 @@ async fn try_download(
     // Большой файл, сервер умеет куски: бросаем этот поток и качаем несколькими соединениями сразу
     // (мелкие файлы идут как раньше, без лишних запросов). Не вышло — продолжаем обычной загрузкой.
     if let Some(size) = ranged_size(&resp) {
-        if download_segmented(c, url, dest, sha1, progress, size).await.is_ok() {
+        let seg = crate::progress::Progress::child(progress);
+        if download_segmented(c, url, dest, sha1, Some(&seg), size).await.is_ok() {
             return Ok(());
         }
+        seg.rollback();
         resp = c.get(url).send().await?.error_for_status()?;
     }
     let tmp = with_suffix(dest, ".part");
@@ -371,21 +376,55 @@ pub struct DownloadJob {
     pub size: u64,
 }
 
+const STALL_WINDOW: Duration = Duration::from_secs(12);
+const STALL_MIN_BYTES: u64 = 48 * 1024;
+
+async fn unless_stalled(fut: impl std::future::Future<Output = Result<()>>, attempt: &SharedProgress, size: u64) -> Result<()> {
+    tokio::pin!(fut);
+    let mut seen = 0u64;
+    loop {
+        tokio::select! {
+            r = &mut fut => return r,
+            _ = tokio::time::sleep(STALL_WINDOW) => {
+                let now = attempt.done_bytes();
+                // всё уже скачано — идёт проверка суммы, не прерываем
+                if now.saturating_sub(seen) < STALL_MIN_BYTES && !(size > 0 && now >= size) {
+                    bail!("{}", crate::i18n::tr("загрузка почти остановилась"));
+                }
+                seen = now;
+            }
+        }
+    }
+}
+
 pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Option<&SharedProgress>) -> Result<()> {
     let mut last: Option<anyhow::Error> = None;
-    for url in &expand_urls(&job.urls) {
-        match download_file(c, url, &job.dest, job.sha1.as_deref(), progress).await {
+    let mut urls = expand_urls(&job.urls);
+    // стороннее зеркало модов используем только когда файл можно проверить по контрольной сумме
+    if job.sha1.is_none() {
+        urls.retain(|u| !u.starts_with(MCIM));
+    }
+    for (i, url) in urls.iter().enumerate() {
+        let attempt = crate::progress::Progress::child(progress);
+        let fut = download_file(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt));
+        // пока есть запасной адрес, «зависшую» загрузку не ждём, а переходим к нему
+        let res = if i + 1 < urls.len() { unless_stalled(fut, &attempt, job.size).await } else { fut.await };
+        match res {
             Ok(()) => {
                 // размер из манифеста должен совпасть с реальным (защита от обрезанных/подменённых файлов)
                 let got = std::fs::metadata(&job.dest).map(|m| m.len()).unwrap_or(0);
                 if job.size > 0 && got != job.size {
                     let _ = std::fs::remove_file(&job.dest);
+                    attempt.rollback();
                     last = Some(anyhow!("{}", crate::tf!("размер файла не совпал для {}: ожидалось {}, получено {}", job.dest.display(), job.size, got)));
                     continue;
                 }
                 return Ok(());
             }
-            Err(e) => last = Some(e),
+            Err(e) => {
+                attempt.rollback();
+                last = Some(e);
+            }
         }
     }
     Err(last.unwrap_or_else(|| anyhow!("{}", crate::tf!("нет ссылок для {}", job.dest.display()))))
@@ -499,7 +538,8 @@ mod mirror_tests {
         assert_eq!(mirror_url("https://resources.download.minecraft.net/ab/abc").unwrap(), "https://bmclapi2.bangbang93.com/assets/ab/abc");
         assert_eq!(mirror_url("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json").unwrap(), "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json");
         assert_eq!(mirror_url("https://meta.fabricmc.net/v2/versions/loader").unwrap(), "https://bmclapi2.bangbang93.com/fabric-meta/v2/versions/loader");
-        assert!(mirror_url("https://cdn.modrinth.com/data/x/y.jar").is_none());
+        assert_eq!(mirror_url("https://cdn.modrinth.com/data/x/y.jar").unwrap(), "https://mod.mcimirror.top/data/x/y.jar");
+        assert!(mirror_url("https://example.com/a.jar").is_none());
         let u = vec!["https://libraries.minecraft.net/x.jar".to_string()];
         set_mirror_mode("fallback");
         assert_eq!(expand_urls(&u)[0], u[0]);

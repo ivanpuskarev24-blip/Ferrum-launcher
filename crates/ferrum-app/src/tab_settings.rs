@@ -3,6 +3,17 @@ use crate::i18n::tr;
 use crate::app::*;
 use eframe::egui;
 
+/// Сворачиваемый раздел настроек в рамке.
+fn section(ui: &mut egui::Ui, id: &str, title: impl Into<String>, open: bool, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(640.0));
+        egui::CollapsingHeader::new(egui::RichText::new(title.into()).strong()).id_salt(id).default_open(open).show(ui, |ui| {
+            egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]).show(ui, body);
+        });
+    });
+    ui.add_space(6.0);
+}
+
 impl App {
     /// Блок «Аккаунт»: вход через Ely.by или офлайн-ник.
     fn ui_account(&mut self, ui: &mut egui::Ui) {
@@ -64,10 +75,8 @@ impl App {
         ui.separator();
     }
 
-    pub fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Настройки лаунчера"));
-        self.ui_account(ui);
-        egui::Grid::new("settings_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+    fn ui_settings_fields(&mut self, ui: &mut egui::Ui) {
+        section(ui, "general", tr("Основное"), true, |ui| {
             ui.label("Язык интерфейса / Language");
             ui.horizontal(|ui| {
                 let mut ch = ui.selectable_value(&mut self.cfg_draft.language, "ru".to_string(), "Русский").changed();
@@ -81,55 +90,60 @@ impl App {
             ui.label(tr("Ник (офлайн-профиль)"));
             ui.text_edit_singleline(&mut self.cfg_draft.username);
             ui.end_row();
-
+        });
+        section(ui, "game", tr("Игра"), true, |ui| {
             ui.label(tr("Память по умолчанию, МБ"));
             ui.add(egui::Slider::new(&mut self.cfg_draft.default_memory_mb, 1024..=self.max_mem.max(2048)).step_by(512.0));
             ui.end_row();
 
             ui.label(tr("JVM-аргументы по умолчанию"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.default_jvm_args).desired_width(380.0));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.default_jvm_args).desired_width(300.0));
             ui.end_row();
 
             ui.label(tr("Путь к Java"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.java_path).hint_text(tr("пусто = подобрать/скачать автоматически")).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Свой ключ Gemini (необязательно)"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text(tr("пусто = встроенный ключ")).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Имя автора (для публикации сборок)"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_author).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Токен GitHub автора"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_token).password(true).hint_text(tr("только для публикации сборок")).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Модель Gemini"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_model).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Запасной ИИ: ключ"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_key).password(true).hint_text(tr("если Gemini не отвечает (необязательно)")).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Запасной ИИ: адрес"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_url).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Запасной ИИ: модель"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_model).desired_width(380.0));
-            ui.end_row();
-
-            ui.label(tr("Репозиторий для обновлений"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.github_repo).hint_text(tr("владелец/репозиторий")).desired_width(380.0));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.java_path).hint_text(tr("пусто = подобрать/скачать автоматически")).desired_width(300.0));
             ui.end_row();
 
             ui.label(tr("Параллельных загрузок"));
             ui.add(egui::Slider::new(&mut self.cfg_draft.download_concurrency, 1..=32));
             ui.end_row();
         });
+        section(ui, "ai", tr("Перевод и ИИ"), false, |ui| {
+            ui.label(tr("Свой ключ Gemini (необязательно)"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_api_key).password(true).hint_text(tr("пусто = встроенный ключ")).desired_width(300.0));
+            ui.end_row();
+
+            ui.label(tr("Модель Gemini"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.gemini_model).desired_width(300.0));
+            ui.end_row();
+
+            ui.label(tr("Запасной ИИ: ключ"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_key).password(true).hint_text(tr("если Gemini не отвечает (необязательно)")).desired_width(300.0));
+            ui.end_row();
+
+            ui.label(tr("Запасной ИИ: адрес"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_url).desired_width(300.0));
+            ui.end_row();
+
+            ui.label(tr("Запасной ИИ: модель"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.ai_model).desired_width(300.0));
+            ui.end_row();
+        });
+        section(ui, "author", tr("Для авторов сборок"), false, |ui| {
+            ui.label(tr("Имя автора (для публикации сборок)"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_author).desired_width(300.0));
+            ui.end_row();
+
+            ui.label(tr("Токен GitHub автора"));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.packs_token).password(true).hint_text(tr("только для публикации сборок")).desired_width(300.0));
+            ui.end_row();
+        });
+    }
+
+    pub fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading(tr("Настройки лаунчера"));
+        self.ui_account(ui);
+        self.ui_settings_fields(ui);
         ui.horizontal(|ui| {
             let can = self.busy == 0 && !self.core.config.curseforge_key().is_empty();
             if ui.add_enabled(can, egui::Button::new(tr("Проверить ключ CurseForge"))).clicked() {
@@ -168,7 +182,7 @@ impl App {
         ui.label(tr("Сеть и скорость загрузки"));
         ui.horizontal(|ui| {
             ui.label(tr("Прокси:"));
-            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.proxy_url).hint_text("socks5://127.0.0.1:1080 / http://host:port").desired_width(380.0));
+            ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.proxy_url).hint_text("socks5://127.0.0.1:1080 / http://host:port").desired_width(300.0));
         });
         ui.small(tr("Прокси применяется ко всем загрузкам лаунчера после перезапуска. Пусто — без прокси."));
         ui.horizontal(|ui| {
