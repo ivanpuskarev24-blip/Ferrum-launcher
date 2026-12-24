@@ -275,4 +275,6 @@ pub const EN: &[(&str, &str)] = &[
     ("старый загрузчик миксинов, его заменяет UniMixins", "old mixin loader, replaced by UniMixins"),
     ("Устарел GTNHMixins: нужен UniMixins", "GTNHMixins is outdated: UniMixins is needed"),
     ("Модам нужна более новая версия загрузчика миксинов. Лаунчер отключит старый GTNHMixins и установит UniMixins.", "The mods need a newer mixin loader. The launcher will disable the old GTNHMixins and install UniMixins."),
+    ("Шейдеры лежали в папке ресурспаков, перенёс в shaderpacks: {}. Выберите их в настройках видео.", "Shaders were in the resource packs folder; moved to shaderpacks: {}. Select them in video settings."),
+    ("В сборке есть мод для шейдеров (Oculus/Iris), но самих шейдеров нет. Скачайте шейдерпак: «Магазин» → «Шейдеры».", "The instance has a shader mod (Oculus/Iris) but no shaders. Download a shader pack: Store → Shaders."),
 ];

@@ -330,6 +330,16 @@ fn record(source: &str, project: String, file_id: String, title: &str, f: &PackF
     }
 }
 
+/// Куда класть файл CurseForge. Раньше все .zip попадали в resourcepacks, и шейдеры там «пропадали».
+fn cf_folder(class: Option<u32>, file_name: &str) -> &'static str {
+    match class {
+        Some(6552) => "shaderpacks",
+        Some(12) => "resourcepacks",
+        _ if file_name.to_lowercase().ends_with(".zip") => "resourcepacks",
+        _ => "mods",
+    }
+}
+
 async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<String>, manual_files: &mut Vec<(String, String)>) -> Result<Vec<PackFile>> {
     let key = core.config.curseforge_key();
     if key.is_empty() {
@@ -366,6 +376,8 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
         .filter_map(|i| i.sha1.clone())
         .collect();
     let alt = crate::store::modrinth::urls_by_sha1(&core.http, &blocked).await.unwrap_or_default();
+    let pids: Vec<u64> = refs.iter().filter_map(|f| f.cf.map(|c| c.0)).collect();
+    let classes = curseforge::classes_by_ids(&core.http, &key, &pids).await.unwrap_or_default();
     let mut out = Vec::new();
     for r in refs {
         let Some((pid, fid)) = r.cf else { continue };
@@ -379,11 +391,11 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
         };
         let Some(url) = url else {
             manual.push(tf!("{} — автор запретил установку из лаунчеров, скачайте вручную: https://www.curseforge.com/projects/{}", info.file_name, pid));
-            let folder = if info.file_name.to_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
+            let folder = cf_folder(classes.get(&pid).copied(), &info.file_name);
             manual_files.push((format!("{folder}/{}", info.file_name), format!("https://www.curseforge.com/projects/{pid}")));
             continue;
         };
-        let folder = if info.file_name.to_lowercase().ends_with(".zip") { "resourcepacks" } else { "mods" };
+        let folder = cf_folder(classes.get(&pid).copied(), &info.file_name);
         out.push(PackFile {
             rel_path: format!("{folder}/{}", info.file_name),
             urls: vec![url],

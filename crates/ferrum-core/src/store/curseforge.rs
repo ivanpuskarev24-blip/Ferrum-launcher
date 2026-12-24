@@ -354,6 +354,30 @@ pub async fn files(c: &reqwest::Client, key: &str, mod_id: &str, mc: Option<&str
     Ok(convert_files(r.data))
 }
 
+/// Раздел (classId) каждого проекта: по нему видно, мод это, ресурспак или шейдерпак.
+pub async fn classes_by_ids(c: &reqwest::Client, key: &str, ids: &[u64]) -> Result<std::collections::HashMap<u64, u32>> {
+    require_key(key)?;
+    let mut out = std::collections::HashMap::new();
+    for chunk in ids.chunks(100) {
+        let r: serde_json::Value = c
+            .post(format!("{BASE}/mods"))
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({ "modIds": chunk }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        for m in r["data"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(class)) = (m["id"].as_u64(), m["classId"].as_u64()) {
+                out.insert(id, class as u32);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Пакетный запрос файлов по id (для импорта сборок CurseForge).
 pub async fn files_by_ids(c: &reqwest::Client, key: &str, ids: &[u64]) -> Result<Vec<StoreFile>> {
     require_key(key)?;
