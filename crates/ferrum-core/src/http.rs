@@ -13,6 +13,53 @@ use tokio::task::JoinSet;
 
 pub const USER_AGENT: &str = concat!("FerrumLauncher/", env!("CARGO_PKG_VERSION"));
 
+/// Хосты CurseForge CDN, которым разрешено передавать ключ API.
+fn is_curseforge_cdn_host(host: &str) -> bool {
+    matches!(host.to_ascii_lowercase().as_str(), "edge.forgecdn.net" | "mediafilez.forgecdn.net")
+}
+
+fn is_curseforge_cdn_url(url: &str) -> bool {
+    reqwest::Url::parse(url).ok().is_some_and(|u| {
+        u.scheme() == "https"
+            && u.port_or_known_default() == Some(443)
+            && u.host_str().is_some_and(is_curseforge_cdn_host)
+    })
+}
+
+/// Заголовок с ключом добавляется только к адресам CurseForge CDN.
+fn with_curseforge_key(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    match key.filter(|_| is_curseforge_cdn_url(url)) {
+        Some(key) => request.header("x-api-key", key),
+        None => request,
+    }
+}
+
+/// Reqwest не удаляет произвольный заголовок x-api-key при смене хоста.
+/// Поэтому переход с CurseForge CDN на посторонний домен запрещён: ключ не покинет CDN.
+fn may_follow_redirect(from: &str, to: &str) -> bool {
+    !is_curseforge_cdn_url(from) || is_curseforge_cdn_url(to)
+}
+
+fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error(std::io::Error::other("too many redirects"));
+        }
+        let from = attempt.previous().last().map(|u| u.as_str());
+        if from.is_some_and(|from| !may_follow_redirect(from, attempt.url().as_str())) {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "blocked cross-host redirect from CurseForge CDN to protect its API key",
+            ));
+        }
+        attempt.follow()
+    })
+}
+
 pub fn build_client() -> Result<reqwest::Client> {
     build_client_with("")
 }
@@ -24,7 +71,8 @@ pub fn build_client_with(proxy: &str) -> Result<reqwest::Client> {
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(32)
-        .tcp_keepalive(Duration::from_secs(30));
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(safe_redirect_policy());
     let proxy = proxy.trim();
     if !proxy.is_empty() {
         b = b.proxy(reqwest::Proxy::all(proxy).with_context(|| crate::tf!("некорректный адрес прокси: {}", proxy))?);
@@ -323,7 +371,35 @@ pub async fn download_file(
     sha1: Option<&str>,
     progress: Option<&SharedProgress>,
 ) -> Result<()> {
-    let job = DownloadJob { urls: vec![url.to_string()], dest: dest.to_path_buf(), sha1: sha1.map(str::to_string), size: 0 };
+    let job = DownloadJob {
+        urls: vec![url.to_string()],
+        dest: dest.to_path_buf(),
+        sha1: sha1.map(str::to_string),
+        size: 0,
+        curseforge_key: None,
+    };
+    download_job(c, &job, progress).await
+}
+
+/// Скачивает файл CurseForge с обязательным для CDN заголовком x-api-key.
+pub async fn download_file_with_curseforge_key(
+    c: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: Option<&SharedProgress>,
+    key: &str,
+) -> Result<()> {
+    if key.trim().is_empty() {
+        bail!("{}", crate::i18n::tr("для скачивания с CurseForge нужен API-ключ"));
+    }
+    let job = DownloadJob {
+        urls: vec![url.to_string()],
+        dest: dest.to_path_buf(),
+        sha1: sha1.map(str::to_string),
+        size: 0,
+        curseforge_key: Some(key.trim().to_string()),
+    };
     download_job(c, &job, progress).await
 }
 
@@ -397,6 +473,7 @@ async fn fetch_segment(
     end: u64,
     mut head: Option<reqwest::Response>,
     progress: &SharedProgress,
+    curseforge_key: Option<&str>,
 ) -> Result<()> {
     let mut f = tokio::fs::OpenOptions::new().write(true).open(tmp).await?;
     f.seek(std::io::SeekFrom::Start(start)).await?;
@@ -409,7 +486,8 @@ async fn fetch_segment(
             let mut resp = match head.take() {
                 Some(r) => r,
                 None => {
-                    let r = c.get(url).header(reqwest::header::RANGE, format!("bytes={pos}-{end}")).send().await?.error_for_status()?;
+                    let request = c.get(url).header(reqwest::header::RANGE, format!("bytes={pos}-{end}"));
+                    let r = with_curseforge_key(request, url, curseforge_key).send().await?.error_for_status()?;
                     if r.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                         return Err(NoRanges.into());
                     }
@@ -454,7 +532,15 @@ fn ensure_sha1(got: &str, expected: &str, url: &str) -> Result<()> {
     Ok(())
 }
 
-async fn download_segmented(c: &reqwest::Client, first: reqwest::Response, dest: &Path, sha1: Option<&str>, progress: &SharedProgress, size: u64) -> Result<()> {
+async fn download_segmented(
+    c: &reqwest::Client,
+    first: reqwest::Response,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: &SharedProgress,
+    size: u64,
+    curseforge_key: Option<&str>,
+) -> Result<()> {
     // конечный адрес после перенаправлений: части не должны каждый раз проходить их заново
     let url = first.url().to_string();
     let guard = TempFile::new(dest);
@@ -472,8 +558,9 @@ async fn download_segmented(c: &reqwest::Client, first: reqwest::Response, dest:
         if start > end {
             break;
         }
-        let (c, url, tmp, p, head) = (c.clone(), url.clone(), tmp.clone(), progress.clone(), head.take());
-        set.spawn(async move { fetch_segment(&c, &url, &tmp, start, end, head, &p).await });
+        let (c, url, tmp, p, head, key) =
+            (c.clone(), url.clone(), tmp.clone(), progress.clone(), head.take(), curseforge_key.map(str::to_owned));
+        set.spawn(async move { fetch_segment(&c, &url, &tmp, start, end, head, &p, key.as_deref()).await });
     }
     let mut err: Option<anyhow::Error> = None;
     while let Some(r) = set.join_next().await {
@@ -516,10 +603,17 @@ async fn stream_to_file(mut resp: reqwest::Response, dest: &Path, sha1: Option<&
 }
 
 /// Сохраняет уже начатый ответ в файл: большой файл с поддержкой кусков — несколькими соединениями.
-pub(crate) async fn save_response(c: &reqwest::Client, resp: reqwest::Response, dest: &Path, sha1: Option<&str>, progress: Option<&SharedProgress>) -> Result<()> {
+pub(crate) async fn save_response(
+    c: &reqwest::Client,
+    resp: reqwest::Response,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: Option<&SharedProgress>,
+    curseforge_key: Option<&str>,
+) -> Result<()> {
     if let Some(size) = ranged_size(&resp) {
         let seg = crate::progress::Progress::child(progress);
-        let r = download_segmented(c, resp, dest, sha1, &seg, size).await;
+        let r = download_segmented(c, resp, dest, sha1, &seg, size, curseforge_key).await;
         if r.is_err() {
             seg.rollback();
         }
@@ -528,11 +622,18 @@ pub(crate) async fn save_response(c: &reqwest::Client, resp: reqwest::Response, 
     stream_to_file(resp, dest, sha1, progress).await
 }
 
-async fn try_download(c: &reqwest::Client, url: &str, dest: &Path, sha1: Option<&str>, progress: Option<&SharedProgress>) -> Result<()> {
-    let resp = c.get(url).send().await?.error_for_status()?;
-    match save_response(c, resp, dest, sha1, progress).await {
+async fn try_download(
+    c: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: Option<&SharedProgress>,
+    curseforge_key: Option<&str>,
+) -> Result<()> {
+    let resp = with_curseforge_key(c.get(url), url, curseforge_key).send().await?.error_for_status()?;
+    match save_response(c, resp, dest, sha1, progress, curseforge_key).await {
         Err(e) if e.is::<NoRanges>() => {
-            let resp = c.get(url).send().await?.error_for_status()?;
+            let resp = with_curseforge_key(c.get(url), url, curseforge_key).send().await?.error_for_status()?;
             stream_to_file(resp, dest, sha1, progress).await
         }
         r => r,
@@ -540,12 +641,26 @@ async fn try_download(c: &reqwest::Client, url: &str, dest: &Path, sha1: Option<
 }
 
 /// Задача загрузки с несколькими зеркалами: берётся первое, которое ответило.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DownloadJob {
     pub urls: Vec<String>,
     pub dest: PathBuf,
     pub sha1: Option<String>,
     pub size: u64,
+    /// Ключ применяется только к официальным хостам CurseForge CDN.
+    pub curseforge_key: Option<String>,
+}
+
+impl std::fmt::Debug for DownloadJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadJob")
+            .field("urls", &self.urls)
+            .field("dest", &self.dest)
+            .field("sha1", &self.sha1)
+            .field("size", &self.size)
+            .field("curseforge_key", &self.curseforge_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 const STALL_WINDOW: Duration = if cfg!(test) { Duration::from_millis(900) } else { Duration::from_secs(8) };
@@ -619,7 +734,7 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
         let mut trouble = false;
         for (i, url) in order.iter().enumerate() {
             let attempt = crate::progress::Progress::child(progress);
-            let fut = try_download(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt));
+            let fut = try_download(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref());
             // пока есть куда переключиться, «зависшую» загрузку не ждём; самую последнюю попытку ждём до конца
             let patient = order.len() == 1 || (round + 1 == rounds && i + 1 == order.len());
             let res = if patient { fut.await } else { unless_stalled(fut, &attempt, job.size).await };
@@ -650,7 +765,7 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
     // Очень медленный, но живой адрес: если остальные не помогли, дожидаемся его без ограничения по скорости.
     if let Some(url) = stalled.filter(|_| list.len() > 1) {
         let attempt = crate::progress::Progress::child(progress);
-        match try_download(c, &url, &job.dest, job.sha1.as_deref(), Some(&attempt)).await.and_then(|()| check_size(job)) {
+        match try_download(c, &url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref()).await.and_then(|()| check_size(job)) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 attempt.rollback();
@@ -862,7 +977,13 @@ mod range_tests {
         let mut took = Vec::new();
         for i in 0..4 {
             let started = Instant::now();
-            let job = DownloadJob { urls: vec![bad_url.clone(), good_url.clone()], dest: dir.join(format!("f{i}")), sha1: Some(sha.clone()), size: data.len() as u64 };
+            let job = DownloadJob {
+                urls: vec![bad_url.clone(), good_url.clone()],
+                dest: dir.join(format!("f{i}")),
+                sha1: Some(sha.clone()),
+                size: data.len() as u64,
+                curseforge_key: None,
+            };
             download_job(&c, &job, Some(&progress)).await.unwrap();
             assert_eq!(std::fs::read(&job.dest).unwrap(), data);
             took.push(started.elapsed());
@@ -884,7 +1005,13 @@ mod range_tests {
         let none = serve(shared.clone(), Mode::NotFound, Default::default()).await;
         let good = serve(shared, Mode::Normal, Default::default()).await;
         let dir = scratch("missing");
-        let job = |port: u16, name: &str| DownloadJob { urls: vec![format!("http://127.0.0.1:{port}/{name}")], dest: dir.join(name), sha1: Some(sha.clone()), size: data.len() as u64 };
+        let job = |port: u16, name: &str| DownloadJob {
+            urls: vec![format!("http://127.0.0.1:{port}/{name}")],
+            dest: dir.join(name),
+            sha1: Some(sha.clone()),
+            size: data.len() as u64,
+            curseforge_key: None,
+        };
         let c = build_client().unwrap();
         let p = SharedProgress::default();
         let failed = download_all_soft(&c, vec![job(none, "gone"), job(good, "ok")], 4, &p).await;
@@ -925,5 +1052,54 @@ mod mirror_tests {
         assert!(build_client_with("socks5://127.0.0.1:1080").is_ok());
         assert!(build_client_with("http://127.0.0.1:8080").is_ok());
         assert!(build_client_with("не адрес").is_err());
+    }
+}
+
+#[cfg(test)]
+mod curseforge_download_auth_tests {
+    use super::*;
+
+    #[test]
+    fn curseforge_key_is_scoped_to_official_https_cdn_hosts() {
+        assert!(is_curseforge_cdn_url("https://edge.forgecdn.net/files/123/4/mod.jar"));
+        assert!(is_curseforge_cdn_url("https://mediafilez.forgecdn.net/files/123/4/mod.jar"));
+        assert!(!is_curseforge_cdn_url("http://edge.forgecdn.net/files/123/4/mod.jar"));
+        assert!(!is_curseforge_cdn_url("https://edge.forgecdn.net.evil.example/mod.jar"));
+        assert!(!is_curseforge_cdn_url("https://cdn.modrinth.com/mod.jar"));
+        assert!(!is_curseforge_cdn_url("https://edge.forgecdn.net:444/mod.jar"));
+    }
+
+    #[test]
+    fn api_key_header_is_only_added_to_curseforge_cdn_requests() {
+        let c = build_client().unwrap();
+        let cf = with_curseforge_key(
+            c.get("https://edge.forgecdn.net/files/123/4/mod.jar"),
+            "https://edge.forgecdn.net/files/123/4/mod.jar",
+            Some("example-key"),
+        ).build().unwrap();
+        assert_eq!(cf.headers().get("x-api-key").unwrap(), "example-key");
+
+        let mr = with_curseforge_key(
+            c.get("https://cdn.modrinth.com/mod.jar"),
+            "https://cdn.modrinth.com/mod.jar",
+            Some("example-key"),
+        ).build().unwrap();
+        assert!(mr.headers().get("x-api-key").is_none());
+    }
+
+    #[test]
+    fn cross_host_curseforge_redirect_is_blocked_but_cdn_redirect_is_allowed() {
+        assert!(may_follow_redirect(
+            "https://edge.forgecdn.net/files/123/4/mod.jar",
+            "https://mediafilez.forgecdn.net/files/123/4/mod.jar",
+        ));
+        assert!(!may_follow_redirect(
+            "https://edge.forgecdn.net/files/123/4/mod.jar",
+            "https://downloads.evil.example/mod.jar",
+        ));
+        assert!(may_follow_redirect(
+            "https://cdn.modrinth.com/mod.jar",
+            "https://downloads.example/mod.jar",
+        ));
     }
 }

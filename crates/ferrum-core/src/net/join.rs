@@ -286,7 +286,13 @@ async fn store_jobs(core: &Core, need: &[Need]) -> Vec<DownloadJob> {
     if mods.is_empty() {
         return Vec::new();
     }
-    let job = |url: String, f: &SharedFile, dest: &Path| DownloadJob { urls: vec![url], dest: dest.to_path_buf(), sha1: Some(f.sha1.to_lowercase()), size: f.size };
+    let job = |url: String, f: &SharedFile, dest: &Path, curseforge_key: Option<String>| DownloadJob {
+        urls: vec![url],
+        dest: dest.to_path_buf(),
+        sha1: Some(f.sha1.to_lowercase()),
+        size: f.size,
+        curseforge_key,
+    };
     let hashes: Vec<String> = mods.iter().map(|(f, _)| f.sha1.to_lowercase()).collect();
     let by_hash = match tokio::time::timeout(Duration::from_secs(15), modrinth::urls_by_sha1(&core.http, &hashes)).await {
         Ok(Ok(found)) => found,
@@ -296,7 +302,7 @@ async fn store_jobs(core: &Core, need: &[Need]) -> Vec<DownloadJob> {
     let mut cf: HashMap<u64, &Need> = HashMap::new();
     for item in mods {
         match by_hash.get(&item.0.sha1.to_lowercase()) {
-            Some((url, _)) => jobs.push(job(url.clone(), &item.0, &item.1)),
+            Some((url, _)) => jobs.push(job(url.clone(), &item.0, &item.1, None)),
             None => {
                 if let Some((_, file)) = item.0.cf {
                     cf.insert(file, item);
@@ -308,10 +314,28 @@ async fn store_jobs(core: &Core, need: &[Need]) -> Vec<DownloadJob> {
     if !cf.is_empty() && !key.is_empty() {
         let ids: Vec<u64> = cf.keys().copied().collect();
         if let Ok(Ok(files)) = tokio::time::timeout(Duration::from_secs(20), curseforge::files_by_ids(&core.http, &key, &ids)).await {
+            // CurseForge иногда возвращает пустой downloadUrl. Запрашиваем отдельную ссылку параллельно,
+            // а если автор запретил распространение — файл позже будет получен от самого друга.
+            let missing: Vec<_> = files.iter().filter(|f| f.url.is_none()).cloned().collect();
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+            let mut set = tokio::task::JoinSet::new();
+            for file in missing {
+                let (c, k, sem) = (core.http.clone(), key.clone(), sem.clone());
+                set.spawn(async move {
+                    let _permit = sem.acquire_owned().await;
+                    let result = curseforge::download_url(&c, &k, &file.project_id, &file.file_id).await;
+                    (file.file_id.parse::<u64>().ok(), result)
+                });
+            }
+            let mut resolved = HashMap::new();
+            while let Some(Ok((Some(id), Ok(url)))) = set.join_next().await {
+                resolved.insert(id, url);
+            }
             for file in files {
                 let item = file.file_id.parse::<u64>().ok().and_then(|id| cf.get(&id));
-                if let (Some(item), Some(url)) = (item, file.url) {
-                    jobs.push(job(url, &item.0, &item.1));
+                let url = file.url.or_else(|| file.file_id.parse::<u64>().ok().and_then(|id| resolved.remove(&id).flatten()));
+                if let (Some(item), Some(url)) = (item, url) {
+                    jobs.push(job(url, &item.0, &item.1, Some(key.clone())));
                 }
             }
         }

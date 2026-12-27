@@ -359,12 +359,13 @@ async fn resolve_cf_files(core: &Core, refs: &[PackFile], manual: &mut Vec<Strin
                 let (c, k, sem) = (core.http.clone(), key.clone(), sem.clone());
                 set.spawn(async move {
                     let _p = sem.acquire_owned().await;
-                    (fid, curseforge::download_url(&c, &k, &pid.to_string(), &fid.to_string()).await.ok().flatten())
+                    (fid, curseforge::download_url(&c, &k, &pid.to_string(), &fid.to_string()).await)
                 });
             }
         }
-        while let Some(Ok((fid, u))) = set.join_next().await {
-            urls.insert(fid, u);
+        while let Some(r) = set.join_next().await {
+            let (fid, url) = r.map_err(|e| anyhow!("задача получения ссылки CurseForge прервана: {e}"))?;
+            urls.insert(fid, url?);
         }
     }
     // Файлы, которые автор не отдаёт через CurseForge: ищем идентичные (по sha1) на Modrinth.
@@ -458,7 +459,13 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
                 manifest.mods.insert(fname, rec);
             }
         }
-        jobs.push(DownloadJob { urls, dest: game_dir.join(&rel), sha1: f.sha1.clone(), size: f.size });
+        jobs.push(DownloadJob {
+            urls,
+            dest: game_dir.join(&rel),
+            sha1: f.sha1.clone(),
+            size: f.size,
+            curseforge_key: (spec.format == PackFormat::CurseForge).then(|| core.config.curseforge_key()),
+        });
     }
     let installed = jobs.len();
     if !jobs.is_empty() {
@@ -496,14 +503,24 @@ pub async fn install_from_store_version(
     let url = match &best.url {
         Some(u) => u.clone(),
         None => curseforge::download_url(&core.http, &core.config.curseforge_key(), project_id, &best.file_id)
-            .await
-            .ok()
-            .flatten()
+            .await?
             .ok_or_else(|| anyhow!("{}", tr("автор запретил установку сборки из лаунчеров — скачайте архив на сайте и перетащите в окно лаунчера")))?,
     };
     let dest = core.paths.cache_dir().join("modpacks").join(&best.file_name);
     p.set_label(&tf!("Скачивание {}", best.file_name));
-    http::download_file(&core.http, &url, &dest, best.sha1.as_deref(), Some(p)).await?;
+    if source == Source::CurseForge {
+        http::download_file_with_curseforge_key(
+            &core.http,
+            &url,
+            &dest,
+            best.sha1.as_deref(),
+            Some(p),
+            &core.config.curseforge_key(),
+        )
+        .await?;
+    } else {
+        http::download_file(&core.http, &url, &dest, best.sha1.as_deref(), Some(p)).await?;
+    }
     let mut rep = import(core, &dest, None, p).await?;
     // аватар сборки — картинка проекта из магазина
     if let Ok(proj) = st.project(source, project_id).await {

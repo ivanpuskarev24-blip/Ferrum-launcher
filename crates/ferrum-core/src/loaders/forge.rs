@@ -123,7 +123,13 @@ pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<Down
             let Some(rel) = crate::modpack::safe_rel(path) else { continue };
             let dest = libs_dir.join(&rel);
             if seen.insert(rel) && !dest.exists() {
-                jobs.push(DownloadJob { urls: vec![url.to_string()], dest, sha1: Some(sha1.to_string()), size: a["size"].as_u64().unwrap_or(0) });
+                jobs.push(DownloadJob {
+                    urls: vec![url.to_string()],
+                    dest,
+                    sha1: Some(sha1.to_string()),
+                    size: a["size"].as_u64().unwrap_or(0),
+                    curseforge_key: None,
+                });
             }
         }
     }

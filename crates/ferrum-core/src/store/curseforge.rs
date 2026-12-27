@@ -407,12 +407,11 @@ struct UrlResp {
 /// Для файлов, где `downloadUrl` пуст. Если автор запретил сторонние загрузки — вернёт None/ошибку (403).
 pub async fn download_url(c: &reqwest::Client, key: &str, mod_id: &str, file_id: &str) -> Result<Option<String>> {
     require_key(key)?;
-    let r: UrlResp = get(c, key, &format!("{BASE}/mods/{mod_id}/files/{file_id}/download-url"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let resp = get(c, key, &format!("{BASE}/mods/{mod_id}/files/{file_id}/download-url")).send().await?;
+    if matches!(resp.status(), reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND) {
+        return Ok(None);
+    }
+    let r: UrlResp = resp.error_for_status()?.json().await?;
     Ok(r.data.filter(|u| !u.is_empty()))
 }
 

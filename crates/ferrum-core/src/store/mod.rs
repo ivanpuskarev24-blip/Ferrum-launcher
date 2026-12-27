@@ -401,7 +401,7 @@ impl Store {
             let url = match &best.url {
                 Some(u) => Some(u.clone()),
                 None if source == Source::CurseForge => {
-                    curseforge::download_url(&self.http, &self.curseforge_key, project_id, &best.file_id).await.ok().flatten()
+                    curseforge::download_url(&self.http, &self.curseforge_key, project_id, &best.file_id).await?
                 }
                 None => None,
             };
@@ -424,7 +424,14 @@ impl Store {
                 manifest.mods.remove(&n);
             }
             progress.add_total(best.size);
-            http::download_file(&self.http, &url, &dest, best.sha1.as_deref(), Some(progress)).await?;
+            let job = http::DownloadJob {
+                urls: vec![url],
+                dest: dest.clone(),
+                sha1: best.sha1.clone(),
+                size: best.size,
+                curseforge_key: (source == Source::CurseForge).then(|| self.curseforge_key.clone()),
+            };
+            http::download_job(&self.http, &job, Some(progress)).await?;
             let (cs, ss) = match (&best.client_side, &best.server_side) {
                 (None, None) => proj.as_ref().map(|p| (p.client_side.clone(), p.server_side.clone())).unwrap_or((None, None)),
                 (c, s) => (c.clone(), s.clone()),
