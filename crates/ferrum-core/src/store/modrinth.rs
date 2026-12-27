@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 const BASE: &str = "https://api.modrinth.com/v2";
+const BETTER_WORLDS_PROJECT_ID: &str = "RTVJw4FT";
 
 fn kind_str(k: ProjectKind) -> &'static str {
     match k {
@@ -12,6 +13,7 @@ fn kind_str(k: ProjectKind) -> &'static str {
         ProjectKind::ResourcePack => "resourcepack",
         ProjectKind::Shader => "shader",
         ProjectKind::Plugin => "mod",
+        ProjectKind::World => "modpack",
     }
 }
 
@@ -118,7 +120,7 @@ pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> 
         .query(&[
             ("query", q.text.clone()),
             ("facets", build_facets(q)),
-            ("limit", q.limit.to_string()),
+            ("limit", if q.kind == ProjectKind::World { 50u32 } else { q.limit }.to_string()),
             ("offset", q.offset.to_string()),
             (
                 "index",
@@ -135,8 +137,32 @@ pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> 
         .await?
         .error_for_status()?;
     let r: SearchResp = resp.json().await?;
-    let items = r
-        .hits
+    let mut hits = r.hits;
+    if q.kind == ProjectKind::World {
+        // Отбираем только modpack-проекты, где Better Worlds указан как обязательная зависимость.
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, hit) in hits.iter().enumerate() {
+            let (client, id, mc, semaphore) = (
+                c.clone(),
+                hit.project_id.clone(),
+                q.mc_version.clone(),
+                semaphore.clone(),
+            );
+            tasks.spawn(async move {
+                let _permit = semaphore.acquire_owned().await.ok();
+                (index, is_map_project(&client, &id, mc.as_deref()).await)
+            });
+        }
+        let mut keep = vec![false; hits.len()];
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((index, is_map)) = joined {
+                keep[index] = is_map;
+            }
+        }
+        hits = hits.into_iter().enumerate().filter_map(|(i, hit)| keep[i].then_some(hit)).collect();
+    }
+    let items: Vec<StoreProject> = hits
         .into_iter()
         .map(|h| StoreProject {
             source: Source::Modrinth,
@@ -155,7 +181,8 @@ pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> 
             gallery: h.gallery.into_iter().take(10).map(|u| GalleryImage { thumb: u.clone(), full: u }).collect(),
         })
         .collect();
-    Ok(SearchPage { items, total: r.total_hits })
+    let total = if q.kind == ProjectKind::World { items.len() as u64 } else { r.total_hits };
+    Ok(SearchPage { items, total })
 }
 
 #[derive(Deserialize)]
@@ -306,6 +333,28 @@ struct Dep {
     dependency_type: String,
 }
 
+fn is_better_world_pack(versions: &[VersionResp]) -> bool {
+    versions.iter().any(|version| {
+        version.dependencies.iter().any(|dependency| {
+            dependency.project_id.as_deref() == Some(BETTER_WORLDS_PROJECT_ID)
+                && dependency.dependency_type == "required"
+        })
+    })
+}
+
+async fn is_map_project(c: &reqwest::Client, id: &str, mc: Option<&str>) -> bool {
+    let mut request = c.get(format!("{BASE}/project/{id}/version"));
+    if let Some(version) = mc {
+        let Ok(value) = serde_json::to_string(&[version]) else { return false };
+        request = request.query(&[("game_versions", value)]);
+    }
+    let Ok(response) = request.send().await else { return false };
+    let Ok(response) = response.error_for_status() else { return false };
+    let Ok(versions) = response.json::<Vec<VersionResp>>().await else { return false };
+    is_better_world_pack(&versions)
+}
+
+
 fn convert_versions(list: Vec<VersionResp>) -> Vec<StoreFile> {
     list.into_iter()
         .filter_map(|v| {
@@ -375,7 +424,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_files_response() {
+    fn version_files_response() {    #[test]
+    fn better_world_marker_identifies_map_projects() {
+        let versions: Vec<VersionResp> = serde_json::from_str(r#"[
+            {"id":"v1","project_id":"map","dependencies":[{"project_id":"RTVJw4FT","dependency_type":"required"}]},
+            {"id":"v2","project_id":"pack","dependencies":[{"project_id":"other","dependency_type":"required"}]}
+        ]"#).unwrap();
+        assert!(is_better_world_pack(&versions));
+        let ordinary: Vec<VersionResp> = serde_json::from_str(r#"[{"id":"v1","project_id":"pack","dependencies":[]}]"#).unwrap();
+        assert!(!is_better_world_pack(&ordinary));
+        assert_eq!(kind_str(ProjectKind::World), "modpack");
+    }
+
+
         let v: serde_json::Value = serde_json::from_str(r#"{"abc":{"id":"V1","project_id":"P1","name":"x"},"def":{"name":"broken"}}"#).unwrap();
         let m = parse_version_files(&v);
         assert_eq!(m.len(), 1);

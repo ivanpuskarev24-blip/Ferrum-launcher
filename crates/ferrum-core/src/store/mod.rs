@@ -11,7 +11,7 @@ use crate::progress::SharedProgress;
 use crate::server::ServerCore;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Source {
@@ -42,10 +42,12 @@ pub enum ProjectKind {
     Shader,
     /// Плагины Bukkit/Spigot/Paper для серверов.
     Plugin,
+    /// Готовые миры и карты для одиночных сборок.
+    World,
 }
 
 impl ProjectKind {
-    pub const ALL: [ProjectKind; 4] = [ProjectKind::Mod, ProjectKind::Modpack, ProjectKind::ResourcePack, ProjectKind::Shader];
+    pub const ALL: [ProjectKind; 5] = [ProjectKind::Mod, ProjectKind::Modpack, ProjectKind::ResourcePack, ProjectKind::Shader, ProjectKind::World];
     pub fn label(&self) -> &'static str {
         match self {
             ProjectKind::Mod => "Моды",
@@ -53,6 +55,7 @@ impl ProjectKind {
             ProjectKind::ResourcePack => "Ресурспаки",
             ProjectKind::Shader => "Шейдеры",
             ProjectKind::Plugin => "Плагины",
+            ProjectKind::World => "Карты",
         }
     }
 }
@@ -212,6 +215,134 @@ pub fn best_file(files: &[StoreFile]) -> Option<&StoreFile> {
     files.iter().find(|f| f.release == 1).or_else(|| files.first())
 }
 
+fn safe_world_folder_name(name: &str) -> String {
+    let invalid = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    let mut value: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !invalid.contains(c))
+        .take(80)
+        .collect();
+    value = value.trim().trim_matches('.').to_string();
+    if value.is_empty() {
+        value = "Downloaded World".into();
+    }
+    let upper = value.to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].into_iter().any(|x| upper == x)
+        || (1..=9).any(|n| upper == format!("COM{n}") || upper == format!("LPT{n}"));
+    if reserved { format!("_{value}") } else { value }
+}
+
+fn safe_world_rel(raw: &str) -> Option<PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    let invalid = ['<', '>', ':', '"', '|', '?', '*'];
+    if normalized.chars().any(|c| c.is_control() || invalid.contains(&c)) {
+        return None;
+    }
+    crate::modpack::safe_rel(&normalized)
+}
+
+/// Извлекает ZIP карты в отдельный каталог saves.
+/// Поддерживает Map/level.dat и Modrinth overrides/saves/Map/level.dat.
+/// Внешние файлы сборки не копируются. Существующий мир никогда не перезаписывается.
+pub fn install_world_zip(archive: &Path, saves_dir: &Path, display_name: &str) -> Result<PathBuf> {
+    let input = std::fs::File::open(archive)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(input))
+        .map_err(|e| anyhow!("файл карты не является ZIP-архивом: {e}"))?;
+    if zip.len() > crate::modpack::MAX_UNPACK_FILES {
+        bail!("в архиве слишком много файлов");
+    }
+
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    let mut roots: Vec<String> = Vec::new();
+    let mut total_size = 0u64;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index)?;
+        if entry.is_dir() || entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            continue;
+        }
+        let raw = entry.name().replace('\\', "/");
+        let Some(rel) = safe_world_rel(&raw) else { continue };
+        let name = rel.to_string_lossy().replace('\\', "/");
+        if name.split('/').any(|part| part.eq_ignore_ascii_case("__MACOSX"))
+            || name.rsplit('/').next().is_some_and(|part| part.eq_ignore_ascii_case(".DS_Store"))
+        {
+            continue;
+        }
+        total_size = total_size.saturating_add(entry.size());
+        if total_size > crate::modpack::MAX_UNPACK_BYTES {
+            bail!("карта слишком большая после распаковки");
+        }
+        if name.rsplit('/').next().is_some_and(|part| part.eq_ignore_ascii_case("level.dat")) {
+            roots.push(name.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default());
+        }
+        entries.push((index, name));
+    }
+
+    let root = roots
+        .into_iter()
+        .max_by_key(|candidate| {
+            if candidate.is_empty() {
+                entries.len()
+            } else {
+                entries.iter().filter(|(_, name)| name.starts_with(&format!("{candidate}/"))).count()
+            }
+        })
+        .ok_or_else(|| anyhow!("в архиве не найден level.dat — это не сохранённый мир Minecraft"))?;
+
+    std::fs::create_dir_all(saves_dir)?;
+    let base = safe_world_folder_name(display_name);
+    let mut destination = saves_dir.join(&base);
+    let mut suffix = 2u32;
+    while destination.exists() {
+        destination = saves_dir.join(format!("{base} ({suffix})"));
+        suffix = suffix.saturating_add(1);
+    }
+
+    static NEXT_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let stage_id = NEXT_STAGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage = saves_dir.join(format!(".ferrum-world-stage-{}-{stage_id}", std::process::id()));
+    std::fs::create_dir(&stage)?;
+
+    let result = (|| -> Result<()> {
+        let mut budget = crate::modpack::MAX_UNPACK_BYTES;
+        let mut seen: HashSet<String> = HashSet::new();
+        for (index, name) in &entries {
+            let relative = if root.is_empty() {
+                name.as_str()
+            } else if let Some(rest) = name.strip_prefix(&format!("{root}/")) {
+                rest
+            } else {
+                continue;
+            };
+            let Some(rel) = safe_world_rel(relative) else { continue };
+            if !seen.insert(rel.to_string_lossy().to_lowercase()) {
+                continue;
+            }
+            let target = stage.join(&rel);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut entry = zip.by_index(*index)?;
+            let mut output = std::fs::File::create(target)?;
+            crate::modpack::copy_limited(&mut entry, &mut output, &mut budget)?;
+        }
+        if !stage.join("level.dat").is_file() {
+            bail!("не удалось извлечь level.dat из архива карты");
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&stage, &destination) {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error.into());
+    }
+    Ok(destination)
+}
+
 impl StoreFile {
     /// Подходит ли файл цели: версия игры и загрузчик. Если файл не указывает версии/загрузчики — считаем подходящим
     /// (нельзя проверить), иначе строго: мод не под эту версию игры ломает запуск Minecraft.
@@ -327,6 +458,88 @@ impl Store {
 
     /// Ставит мод (и обязательные зависимости) в папку mods сборки; пишет учёт в ferrum-mods.json.
     pub async fn install_mod(
+    /// Устанавливает карту в saves выбранной сборки.
+    pub async fn install_world_project(
+        &self,
+        source: Source,
+        project_id: &str,
+        world_name: &str,
+        mc_version: &str,
+        saves_dir: &Path,
+        cache_dir: &Path,
+        progress: &SharedProgress,
+    ) -> Result<PathBuf> {
+        let files = self.files(source, project_id, Some(mc_version), None).await?;
+        let file = best_file(&files).ok_or_else(|| anyhow!(
+            "нет версии карты для Minecraft {} в {}",
+            mc_version,
+            source.label()
+        ))?;
+        self.install_world_file(file, world_name, saves_dir, cache_dir, progress).await
+    }
+
+    /// Устанавливает выбранную пользователем версию карты.
+    pub async fn install_world_file(
+        &self,
+        file: &StoreFile,
+        world_name: &str,
+        saves_dir: &Path,
+        cache_dir: &Path,
+        progress: &SharedProgress,
+    ) -> Result<PathBuf> {
+        if !file.file_name.to_ascii_lowercase().ends_with(".zip") {
+            bail!("файл карты {} не является ZIP-архивом", file.file_name);
+        }
+        let url = match file.url.clone() {
+            Some(url) => Some(url),
+            None if file.source == Source::CurseForge => {
+                match curseforge::download_url(&self.http, &self.curseforge_key, &file.project_id, &file.file_id).await? {
+                    Some(url) => Some(url),
+                    None => {
+                        if let Some(hash) = file.sha1.as_deref() {
+                            let found = modrinth::urls_by_sha1(&self.http, &[hash.to_string()]).await?;
+                            found.iter()
+                                .find(|(candidate, _)| candidate.eq_ignore_ascii_case(hash))
+                                .map(|(_, (url, _))| url.clone())
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+            None => None,
+        }.ok_or_else(|| anyhow!(
+            "автор не разрешил автоматическое скачивание карты «{}»; скачайте её на странице проекта",
+            file.file_name
+        ))?;
+
+        std::fs::create_dir_all(cache_dir)?;
+        static NEXT_DOWNLOAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let suffix = NEXT_DOWNLOAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let archive = cache_dir.join(format!("ferrum-world-{}-{suffix}.zip", std::process::id()));
+        let job = http::DownloadJob {
+            urls: vec![url],
+            dest: archive.clone(),
+            sha1: file.sha1.clone(),
+            size: file.size,
+            curseforge_key: (file.source == Source::CurseForge).then(|| self.curseforge_key.clone()),
+        };
+        progress.set_label(&crate::tf!("Скачивание карты {}", world_name));
+        let downloaded = http::download_job(&self.http, &job, Some(progress)).await;
+        if let Err(error) = downloaded {
+            let _ = std::fs::remove_file(&archive);
+            return Err(error);
+        }
+
+        let archive_for_worker = archive.clone();
+        let saves = saves_dir.to_path_buf();
+        let name = world_name.to_string();
+        let extracted = tokio::task::spawn_blocking(move || install_world_zip(&archive_for_worker, &saves, &name)).await?;
+        let _ = std::fs::remove_file(&archive);
+        extracted
+    }
+
+
         &self,
         source: Source,
         project_id: &str,

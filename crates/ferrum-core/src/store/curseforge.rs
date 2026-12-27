@@ -12,6 +12,7 @@ fn class_id(k: ProjectKind) -> u32 {
         ProjectKind::ResourcePack => 12,
         ProjectKind::Shader => 6552,
         ProjectKind::Plugin => 5, // Bukkit Plugins
+        ProjectKind::World => 17, // Minecraft Worlds
     }
 }
 
@@ -59,6 +60,8 @@ struct CfMod {
     summary: String,
     #[serde(default, rename = "downloadCount")]
     download_count: f64,
+    #[serde(default, rename = "classId")]
+    class_id: u32,
     #[serde(default)]
     logo: Option<Logo>,
     #[serde(default)]
@@ -105,10 +108,17 @@ fn convert_mod(m: CfMod) -> StoreProject {
         gallery,
         source: Source::CurseForge,
         id: m.id.to_string(),
-        page_url: m
-            .links
-            .and_then(|l| l.website_url)
-            .unwrap_or_else(|| format!("https://www.curseforge.com/minecraft/mc-mods/{}", m.slug)),
+        page_url: m.links.and_then(|l| l.website_url).unwrap_or_else(|| {
+            let section = match m.class_id {
+                17 => "minecraft/worlds",
+                12 => "minecraft/texture-packs",
+                6552 => "minecraft/shaders",
+                4471 => "minecraft/modpacks",
+                5 => "bukkit-plugins",
+                _ => "minecraft/mc-mods",
+            };
+            format!("https://www.curseforge.com/{section}/{}", m.slug)
+        }),
         slug: m.slug,
         title: m.name,
         description: m.summary,
@@ -420,7 +430,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn category_params_and_filter() {
+    fn category_params_and_filter() {    #[test]
+    fn worlds_have_their_own_curseforge_class() {
+        assert_eq!(class_id(ProjectKind::World), 17);
+    }
+
+
         assert_eq!(category_param(&[]), None);
         assert_eq!(category_param(&["".into()]), None);
         assert_eq!(category_param(&["423".into()]), Some(("categoryId", "423".into())));

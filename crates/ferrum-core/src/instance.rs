@@ -60,6 +60,7 @@ pub fn content_dir(paths: &Paths, id: &str, kind: crate::store::ProjectKind) -> 
     match kind {
         ProjectKind::ResourcePack => game_dir(paths, id).join("resourcepacks"),
         ProjectKind::Shader => game_dir(paths, id).join("shaderpacks"),
+        ProjectKind::World => game_dir(paths, id).join("saves"),
         _ => mods_dir(paths, id),
     }
 }
@@ -70,6 +71,7 @@ pub fn content_manifest_path(paths: &Paths, id: &str, kind: crate::store::Projec
     match kind {
         ProjectKind::ResourcePack => instance_dir(paths, id).join("resourcepacks-manifest.json"),
         ProjectKind::Shader => instance_dir(paths, id).join("shaderpacks-manifest.json"),
+        ProjectKind::World => instance_dir(paths, id).join("worlds-manifest.json"),
         _ => mods_manifest_path(paths, id),
     }
 }
