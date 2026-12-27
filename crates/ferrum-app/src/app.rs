@@ -33,7 +33,6 @@ pub enum Tab {
     Play,
     Store,
     Server,
-    Network,
     Friends,
     Packs,
     Settings,
@@ -978,6 +977,7 @@ impl App {
                 self.presence_starting = false;
                 match r {
                     Ok(p) => {
+                        p.set_friends(self.friends.iter().map(|f| f.id.clone()).collect());
                         self.presence = Some(p);
                         self.presence_error = None;
                         self.update_presence_status();
@@ -1539,9 +1539,6 @@ impl eframe::App for App {
                 Tab::Play => self.ui_play(ui),
                 Tab::Store => self.ui_store(ui),
                 Tab::Server => self.ui_server(ui),
-                Tab::Network => {
-                    egui::ScrollArea::vertical().id_salt("net_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_network(ui));
-                }
                 Tab::Friends => {
                     egui::ScrollArea::vertical().id_salt("friends_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_friends(ui));
                 }
@@ -1566,7 +1563,7 @@ impl App {
         ui.label(egui::RichText::new("Ferrum").heading().color(crate::theme::ACCENT));
         ui.small(format!("v{}", updater::current_version()));
         ui.add_space(10.0);
-        for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Network, tr("Сеть")), (Tab::Friends, tr("Друзья")), (Tab::Packs, tr("Сборки авторов")), (Tab::Settings, tr("Настройки"))] {
+        for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Friends, tr("Друзья")), (Tab::Packs, tr("Сборки авторов")), (Tab::Settings, tr("Настройки"))] {
             ui.selectable_value(&mut self.tab, t, label);
         }
     }

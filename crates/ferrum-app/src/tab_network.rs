@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 
 impl App {
     /// Слушаем LAN-маячки (мир, открытый «для сети» в игре), чтобы одним кликом пробросить его другу.
-    fn ensure_lan_listener(&mut self) {
+    pub fn ensure_lan_listener(&mut self) {
         if self.lan_listening {
             return;
         }
@@ -67,8 +67,8 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(700));
         }
 
-        ui.heading(tr("Сеть: играть с другом без VPN"));
-        ui.label(tr("Лаунчер соединяет вас напрямую (P2P). Radmin/ZeroTier, драйверы и права администратора не нужны. Если прямой путь невозможен, трафик пойдёт через relay."));
+        ui.heading(tr("Подключение по коду без списка друзей"));
+        ui.label(tr("Дополнительный режим: можно открыть доступ или подключиться по коду, даже если вы ещё не добавили друг друга в список. Соединение P2P, а при необходимости — через relay."));
         ui.separator();
 
         ui.heading(tr("Я хост — друг подключается ко мне"));

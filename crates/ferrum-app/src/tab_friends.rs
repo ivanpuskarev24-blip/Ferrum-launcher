@@ -23,7 +23,7 @@ fn ago(secs: u64) -> String {
 
 impl App {
     pub fn start_presence(&mut self) {
-        if self.presence.is_some() || self.presence_starting || !self.core.config.friends_online {
+        if self.presence.is_some() || self.presence_starting {
             return;
         }
         self.presence_starting = true;
@@ -41,6 +41,7 @@ impl App {
             self.friends = friends::load_friends(&self.core.paths);
         }
         self.start_presence();
+        self.ensure_lan_listener();
         let my_code = friends::my_code(&self.core.paths);
 
         ui.small(tr("Друг видит вас в сети, только если вы добавили друг друга по кодам. Соединение идёт напрямую между компьютерами или через ретранслятор."));
@@ -53,16 +54,6 @@ impl App {
                 self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
             }
         });
-        let mut online = self.core.config.friends_online;
-        if ui.checkbox(&mut online, tr("Быть в сети (виден друзьям из списка)")).changed() {
-            self.core.config.friends_online = online;
-            let _ = self.core.config.save(&self.core.paths);
-            if !online {
-                if let Some(p) = self.presence.take() {
-                    p.stop();
-                }
-            }
-        }
         let mut share_worlds = self.core.config.share_worlds;
         if ui
             .checkbox(&mut share_worlds, tr("Пускать друзей в мой мир («Играть вместе»)"))
@@ -151,6 +142,9 @@ impl App {
                             if !st.status.is_empty() {
                                 ui.label(&st.status);
                             }
+                            if let Some(error) = &st.last_error {
+                                ui.colored_label(theme::WARN, tr("связь нестабильна")).on_hover_text(error);
+                            }
                             if let Some(ms) = st.rtt_ms {
                                 let c = if ms < 60 { theme::OK } else if ms < 150 { theme::WARN } else { theme::BAD };
                                 ui.colored_label(c, tf!("пинг {} мс", ms));
@@ -166,6 +160,13 @@ impl App {
                             }
                         } else if st.rejected {
                             ui.colored_label(theme::WARN, tr("не добавил ваш код к себе"));
+                        } else if let Some(error) = &st.last_error {
+                            let label = if st.last_seen > 0 {
+                                tf!("нет ответа · был {}", ago(st.last_seen))
+                            } else {
+                                tr("нет ответа")
+                            };
+                            ui.weak(label).on_hover_text(error);
                         } else if st.last_seen > 0 {
                             ui.weak(tf!("не в сети · был {}", ago(st.last_seen)));
                         } else {
@@ -200,6 +201,13 @@ impl App {
                 p.set_friends(self.friends.iter().map(|f| f.id.clone()).collect());
             }
         }
+        if self.net_host.is_some() || self.net_join.is_some() || !self.lan_worlds.is_empty() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(700));
+        }
+        egui::CollapsingHeader::new(tr("Дополнительное подключение по коду"))
+            .id_salt("friends_manual_p2p")
+            .default_open(false)
+            .show(ui, |ui| self.ui_network(ui));
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(5));
     }
 }

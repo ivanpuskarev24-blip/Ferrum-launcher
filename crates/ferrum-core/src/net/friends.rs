@@ -17,6 +17,7 @@ use tokio::sync::{watch, Notify};
 
 pub const FRIENDS_ALPN: &[u8] = b"ferrum/friends/1";
 const POLL_EVERY: Duration = Duration::from_secs(10);
+const PRESENCE_GRACE_SECS: u64 = 35;
 /// Код закрытия «вас нет в моём списке друзей».
 const NOT_FRIENDS: u32 = 1;
 
@@ -53,6 +54,8 @@ pub struct FriendState {
     pub last_seen: u64,
     /// Друг открыл мир — можно «Играть вместе».
     pub hosting: Option<Hosting>,
+    /// Последняя ошибка связи при опросе.
+    pub last_error: Option<String>,
     /// Друг не добавил ваш код к себе.
     pub rejected: bool,
 }
@@ -235,7 +238,8 @@ impl Presence {
                             (id, r)
                         });
                     }
-                    while let Some(Ok((id, res))) = set.join_next().await {
+                    while let Some(joined) = set.join_next().await {
+                        let Ok((id, res)) = joined else { continue };
                         let mut st = state.lock().unwrap();
                         let e = st.entry(id).or_default();
                         match res {
@@ -248,13 +252,18 @@ impl Presence {
                                 e.last_seen = now();
                                 e.path = path.map(|p| p.0);
                                 e.rtt_ms = path.map(|p| p.1);
+                                e.last_error = None;
                             }
                             Err(err) => {
-                                e.online = false;
                                 e.rejected = err.is::<NotFriends>();
-                                e.hosting = None;
-                                e.rtt_ms = None;
-                                e.path = None;
+                                e.last_error = Some(format!("{err:#}"));
+                                let recent = e.last_seen > 0 && now().saturating_sub(e.last_seen) <= PRESENCE_GRACE_SECS;
+                                e.online = !e.rejected && recent;
+                                if !e.online {
+                                    e.hosting = None;
+                                    e.rtt_ms = None;
+                                    e.path = None;
+                                }
                             }
                         }
                     }
@@ -300,6 +309,13 @@ impl Presence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_grace_window_tolerates_one_missed_poll() {
+        let last_seen = 1_000u64;
+        assert!(last_seen > 0 && 1_020u64.saturating_sub(last_seen) <= PRESENCE_GRACE_SECS);
+        assert!(!(last_seen > 0 && 1_040u64.saturating_sub(last_seen) <= PRESENCE_GRACE_SECS));
+    }
 
     #[test]
     fn friends_file_roundtrip_and_identity_is_stable() {
