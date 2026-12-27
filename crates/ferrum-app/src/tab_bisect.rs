@@ -58,7 +58,7 @@ impl App {
             ui.separator();
             ui.horizontal_wrapped(|ui| match &b.phase {
                 Phase::Splitting | Phase::Verifying => {
-                    if ui.add_enabled(idle && !running, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::ACCENT))).clicked() {
+                    if ui.add_enabled(idle && !running, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::accent()))).clicked() {
                         play = true;
                     }
                     let can = idle && !running;

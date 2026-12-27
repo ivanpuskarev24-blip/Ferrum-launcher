@@ -268,6 +268,8 @@ pub struct App {
     #[cfg(windows)]
     pub tray: Option<crate::tray::Tray>,
     pub key_status: Option<Result<(), String>>,
+    /// Показывать ли окно изменений текущей версии.
+    pub release_notes_open: bool,
     // сервер
     pub servers: Vec<ServerEntry>,
     pub sel_server: Option<String>,
@@ -418,7 +420,7 @@ pub fn letter_box(ui: &mut egui::Ui, name: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(70, 46, 34));
     let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), crate::theme::ACCENT);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), crate::theme::accent());
 }
 
 pub fn fmt_bytes(n: u64) -> String {
@@ -445,9 +447,10 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: Arc<tokio::runtime::Runtime>) -> App {
         let paths = Paths::discover();
         let config = Config::load(&paths);
+        let release_notes_open = config.last_seen_release_notes != updater::current_version().to_string();
         let core_paths = paths.clone();
         let core = Core::new(paths, config.clone()).expect("не удалось создать папку данных лаунчера");
-        crate::theme::apply(&cc.egui_ctx);
+        crate::theme::apply(&cc.egui_ctx, &config);
         crate::i18n::set_lang(&config.language);
         let (tx, rx) = mpsc::channel();
         let mut app = App {
@@ -525,6 +528,7 @@ impl App {
             #[cfg(windows)]
             tray: None,
             key_status: None,
+            release_notes_open,
             servers: vec![],
             sel_server: None,
             srv_new_name: String::new(),
@@ -1556,13 +1560,14 @@ impl eframe::App for App {
         self.ui_custom_dialog(&ctx);
         self.ui_pack_report(&ctx);
         self.ui_bisect(&ctx);
+        self.ui_release_notes(&ctx);
     }
 }
 
 impl App {
     fn ui_nav(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("Ferrum").heading().color(crate::theme::ACCENT));
+        ui.label(egui::RichText::new("Ferrum").heading().color(crate::theme::accent()));
         ui.small(format!("v{}", updater::current_version()));
         ui.add_space(10.0);
         for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Friends, tr("Друзья")), (Tab::Packs, tr("Сборки авторов")), (Tab::Settings, tr("Настройки"))] {
@@ -1606,11 +1611,79 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_millis(150));
     }
 
+
+    fn ui_release_notes(&mut self, ctx: &egui::Context) {
+        if !self.release_notes_open {
+            return;
+        }
+
+        let version = updater::current_version().to_string();
+        let mut open = self.release_notes_open;
+        let mut acknowledged = false;
+        egui::Window::new(tf!("Что нового в Ferrum · {}", version))
+            .id(egui::Id::new("ferrum_release_notes"))
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_min_width(500.0);
+                ui.set_max_width(580.0);
+                ui.add_space(2.0);
+                ui.heading(tr("Ferrum стал удобнее"));
+                ui.label(tr("Коротко о главном в этой версии — без технических подробностей."));
+                ui.add_space(8.0);
+
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.heading(egui::RichText::new(tr("Добавлено")).color(crate::theme::OK));
+                        ui.label(egui::RichText::new(tr("Карты в магазине")).strong());
+                        ui.label(tr("Теперь карты Minecraft можно искать отдельно от модов и сборок. Выберите свою сборку — карта установится прямо в неё."));
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(tr("Настройка внешнего вида")).strong());
+                        ui.label(tr("Появились светлая и тёмная темы, выбор цвета акцента и компактный режим интерфейса."));
+                    });
+                    ui.add_space(7.0);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.heading(egui::RichText::new(tr("Изменено")).color(crate::theme::accent()));
+                        ui.label(egui::RichText::new(tr("Друзья и совместная игра")).strong());
+                        ui.label(tr("Статус друзей теперь обновляется автоматически, даже если открыта другая вкладка. Краткий обрыв связи больше не должен сразу менять статус на «не в сети»."));
+                        ui.add_space(6.0);
+                        ui.label(tr("Подключение по коду теперь находится внутри вкладки «Друзья»."));
+                    });
+                    ui.add_space(7.0);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.heading(egui::RichText::new(tr("Убрано")).color(crate::theme::BAD));
+                        ui.label(tr("Отдельная вкладка «Сеть» и переключатель видимости онлайн убраны. Все функции общения и совместной игры собраны в разделе «Друзья»."));
+                    });
+                });
+                ui.add_space(9.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tf!("Версия {}", version)).weak());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(tr("Понятно")).clicked() {
+                            acknowledged = true;
+                        }
+                    });
+                });
+            });
+
+        self.release_notes_open = open && !acknowledged;
+        if acknowledged {
+            self.core.config.last_seen_release_notes = version.clone();
+            self.cfg_draft.last_seen_release_notes = version;
+            if let Err(error) = self.core.config.save(&self.core.paths) {
+                self.status = tf!("Не удалось сохранить: {}", format!("{error:#}"));
+            }
+            self.release_notes_open = false;
+        }
+    }
+
     fn ui_update_banner(&mut self, ui: &mut egui::Ui) {
         let Some(u) = self.update.clone() else { return };
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.colored_label(crate::theme::ACCENT, tf!("Доступна версия {}", u.tag));
+                ui.colored_label(crate::theme::accent(), tf!("Доступна версия {}", u.tag));
                 if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Обновить и перезапустить"))).clicked() {
                     self.apply_update();
                 }

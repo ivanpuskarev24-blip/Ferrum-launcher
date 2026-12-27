@@ -76,6 +76,52 @@ impl App {
     }
 
     fn ui_settings_fields(&mut self, ui: &mut egui::Ui) {
+        let mut accent = crate::theme::parse_color(&self.cfg_draft.accent_color)
+            .unwrap_or(crate::theme::DEFAULT_ACCENT);
+        let mut appearance_changed = false;
+        section(ui, "appearance", tr("Внешний вид"), true, |ui| {
+            ui.label(tr("Тема"));
+            ui.horizontal(|ui| {
+                appearance_changed |= ui.selectable_value(&mut self.cfg_draft.theme_mode, "dark".to_string(), tr("Тёмная")).changed();
+                appearance_changed |= ui.selectable_value(&mut self.cfg_draft.theme_mode, "light".to_string(), tr("Светлая")).changed();
+            });
+            ui.end_row();
+
+            ui.label(tr("Цвет акцента"));
+            ui.horizontal_wrapped(|ui| {
+                for (name, hex) in [
+                    ("Оранжевый", "#E07038"),
+                    ("Синий", "#4C91D2"),
+                    ("Фиолетовый", "#9876D7"),
+                    ("Бирюзовый", "#35A99A"),
+                    ("Розовый", "#D76B91"),
+                ] {
+                    let color = crate::theme::parse_color(hex).unwrap_or(crate::theme::DEFAULT_ACCENT);
+                    if ui.add(egui::Button::new("  ").fill(color).min_size(egui::vec2(25.0, 22.0)))
+                        .on_hover_text(tr(name))
+                        .clicked()
+                    {
+                        accent = color;
+                        appearance_changed = true;
+                    }
+                }
+                appearance_changed |= ui.color_edit_button_srgba(&mut accent).changed();
+            });
+            ui.end_row();
+
+            ui.label(tr("Плотность интерфейса"));
+            ui.horizontal(|ui| {
+                appearance_changed |= ui.selectable_value(&mut self.cfg_draft.ui_density, "comfortable".to_string(), tr("Обычная")).changed();
+                appearance_changed |= ui.selectable_value(&mut self.cfg_draft.ui_density, "compact".to_string(), tr("Компактная")).changed();
+            });
+            ui.end_row();
+        });
+        if appearance_changed {
+            self.cfg_draft.accent_color = crate::theme::color_to_hex(accent);
+            crate::theme::apply(ui.ctx(), &self.cfg_draft);
+        }
+        ui.small(tr("Изменения оформления видны сразу. Чтобы сохранить их, нажмите кнопку «Сохранить» внизу страницы."));
+
         section(ui, "general", tr("Основное"), true, |ui| {
             ui.label("Язык интерфейса / Language");
             ui.horizontal(|ui| {
@@ -217,6 +263,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button(tr("Сохранить")).clicked() {
                 self.core.config = self.cfg_draft.clone();
+                crate::theme::apply(ui.ctx(), &self.cfg_draft);
                 ferrum_core::http::set_mirror_mode(&self.cfg_draft.mirror_mode);
                 self.clear_store_results();
                 match self.core.config.save(&self.core.paths) {

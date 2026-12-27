@@ -3,6 +3,7 @@ use ferrum_core::config::Config;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const DEFAULT_ACCENT: Color32 = Color32::from_rgb(224, 112, 56);
+pub const ACCENT: Color32 = DEFAULT_ACCENT;
 static ACCENT_RGB: AtomicU32 = AtomicU32::new(0xE07038);
 
 pub const OK: Color32 = Color32::from_rgb(110, 190, 120);
@@ -56,4 +57,16 @@ pub fn apply(ctx: &egui::Context, config: &Config) {
     style.spacing.interact_size = egui::vec2(40.0, if compact { 25.0 } else { 32.0 });
     style.spacing.indent = if compact { 16.0 } else { 22.0 };
     ctx.set_style(style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_color_roundtrips_as_hex() {
+        let color = parse_color("#4C91D2").unwrap();
+        assert_eq!(color_to_hex(color), "#4C91D2");
+        assert_eq!(parse_color("not-a-color"), None);
+    }
 }
