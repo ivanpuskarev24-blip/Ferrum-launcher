@@ -260,7 +260,7 @@ pub fn install_world_zip(archive: &Path, saves_dir: &Path, display_name: &str) -
         if entry.is_dir() || entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
             continue;
         }
-        let raw = entry.name().replace('\\', "/");
+        let raw = entry.name()?.replace('\\', "/");
         let Some(rel) = safe_world_rel(&raw) else { continue };
         let name = rel.to_string_lossy().replace('\\', "/");
         if name.split('/').any(|part| part.eq_ignore_ascii_case("__MACOSX"))
