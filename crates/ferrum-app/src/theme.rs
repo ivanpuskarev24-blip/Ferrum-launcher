@@ -42,6 +42,7 @@ pub fn apply(ctx: &egui::Context, config: &Config) {
     ACCENT_RGB.store(rgb, Ordering::Relaxed);
 
     let light = config.theme_mode == "light";
+    let selected_theme = if light { egui::Theme::Light } else { egui::Theme::Dark };
     let mut visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     visuals.selection.bg_fill = accent.gamma_multiply(if light { 0.34 } else { 0.48 });
     visuals.hyperlink_color = accent;
@@ -50,13 +51,14 @@ pub fn apply(ctx: &egui::Context, config: &Config) {
     visuals.widgets.open.bg_fill = accent.gamma_multiply(if light { 0.16 } else { 0.22 });
 
     let compact = config.ui_density == "compact";
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.style_of(selected_theme)).clone();
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, if compact { 4.0 } else { 8.0 });
     style.spacing.button_padding = egui::vec2(10.0, if compact { 4.0 } else { 7.0 });
     style.spacing.interact_size = egui::vec2(40.0, if compact { 25.0 } else { 32.0 });
     style.spacing.indent = if compact { 16.0 } else { 22.0 };
-    ctx.set_style(style);
+    ctx.set_style_of(selected_theme, style);
+    ctx.set_theme(selected_theme);
 }
 
 #[cfg(test)]
