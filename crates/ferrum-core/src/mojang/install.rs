@@ -243,7 +243,7 @@ pub async fn prepare(
             if seen.insert(dest.clone()) {
                 classpath.push(dest.clone());
                 if !dest.exists() {
-                    jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size });
+                    jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size, curseforge_key: None });
                 }
             }
         }
@@ -269,6 +269,7 @@ pub async fn prepare(
             dest: client_jar.clone(),
             sha1: d.sha1.clone(),
             size: d.size.unwrap_or(0),
+            curseforge_key: None,
         });
     }
     // Forge/NeoForge 1.17+ стартуют через BootstrapLauncher: он превращает каждый jar из -cp в модуль, и ванильный
@@ -298,6 +299,7 @@ pub async fn prepare(
                 dest,
                 sha1: Some(obj.hash.clone()),
                 size: obj.size,
+                curseforge_key: None,
             });
         }
     }
@@ -312,6 +314,7 @@ pub async fn prepare(
                 dest: dest.clone(),
                 sha1: lc.file.sha1.clone(),
                 size: lc.file.size.unwrap_or(0),
+                curseforge_key: None,
             });
         }
         log_config = Some((dest, lc.argument.clone()));
