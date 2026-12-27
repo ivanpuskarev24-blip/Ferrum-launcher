@@ -29,6 +29,14 @@ pub struct Config {
     pub backup_keep: u32,
     /// Язык интерфейса: "ru" или "en".
     pub language: String,
+    /// Внешний вид окна лаунчера: dark / light.
+    pub theme_mode: String,
+    /// Пользовательский акцентный цвет в формате #RRGGBB.
+    pub accent_color: String,
+    /// Плотность интерфейса: comfortable / compact.
+    pub ui_density: String,
+    /// Последняя версия, для которой пользователь закрыл окно изменений.
+    pub last_seen_release_notes: String,
     /// Ключ Gemini API для перевода описаний проектов (бесплатный, aistudio.google.com).
     pub gemini_api_key: String,
     pub gemini_model: String,
@@ -80,6 +88,10 @@ impl Default for Config {
             server_autorestart: false,
             backup_keep: 5,
             language: "ru".into(),
+            theme_mode: "dark".into(),
+            accent_color: "#E07038".into(),
+            ui_density: "comfortable".into(),
+            last_seen_release_notes: String::new(),
             gemini_api_key: String::new(),
             gemini_model: DEFAULT_GEMINI_MODEL.into(),
             ai_url: "https://foundation-models.api.cloud.ru/v1".into(),
