@@ -502,9 +502,25 @@ pub async fn install_from_store_version(
     };
     let url = match &best.url {
         Some(u) => u.clone(),
-        None => curseforge::download_url(&core.http, &core.config.curseforge_key(), project_id, &best.file_id)
-            .await?
-            .ok_or_else(|| anyhow!("{}", tr("автор запретил установку сборки из лаунчеров — скачайте архив на сайте и перетащите в окно лаунчера")))?,
+        None => {
+            let from_curseforge = curseforge::download_url(&core.http, &core.config.curseforge_key(), project_id, &best.file_id).await?;
+            match from_curseforge {
+                Some(url) => url,
+                None => {
+                    // Пробуем найти идентичный архив сборки по SHA-1 в Modrinth.
+                    let alternate = if let Some(hash) = best.sha1.as_deref() {
+                        let hashes = vec![hash.to_string()];
+                        let found = store::modrinth::urls_by_sha1(&core.http, &hashes).await?;
+                        found.iter()
+                            .find(|(h, _)| h.eq_ignore_ascii_case(hash))
+                            .map(|(_, (url, _))| url.clone())
+                    } else {
+                        None
+                    };
+                    alternate.ok_or_else(|| anyhow!("{}", tr("автор запретил установку сборки из лаунчеров — скачайте архив на сайте и перетащите в окно лаунчера")))?
+                }
+            }
+        },
     };
     let dest = core.paths.cache_dir().join("modpacks").join(&best.file_name);
     p.set_label(&tf!("Скачивание {}", best.file_name));

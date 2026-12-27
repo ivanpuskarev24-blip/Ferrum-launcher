@@ -401,7 +401,22 @@ impl Store {
             let url = match &best.url {
                 Some(u) => Some(u.clone()),
                 None if source == Source::CurseForge => {
-                    curseforge::download_url(&self.http, &self.curseforge_key, project_id, &best.file_id).await?
+                    match curseforge::download_url(&self.http, &self.curseforge_key, project_id, &best.file_id).await? {
+                        Some(url) => Some(url),
+                        None => {
+                            // Если CurseForge не выдаёт прямую ссылку, ищем точно такой же файл по SHA-1 на Modrinth.
+                            // Это допустимо только при совпадении контрольной суммы; другой файл не подставляем.
+                            if let Some(hash) = best.sha1.as_deref() {
+                                let hashes = vec![hash.to_string()];
+                                let found = modrinth::urls_by_sha1(&self.http, &hashes).await?;
+                                found.iter()
+                                    .find(|(h, _)| h.eq_ignore_ascii_case(hash))
+                                    .map(|(_, (url, _))| url.clone())
+                            } else {
+                                None
+                            }
+                        }
+                    }
                 }
                 None => None,
             };
