@@ -196,7 +196,7 @@ fn card_content(
                 action = CardAction::SearchModrinth(p.title.clone());
             }
             ui.small(tr("Можно скачать файл на сайте вручную и перетащить .jar в окно лаунчера."));
-        } else if ui.add_enabled(idle && dest_ok, egui::Button::new(tr("Установить"))).clicked() {
+        } else if ui.add_enabled(idle && dest_ok, egui::Button::new(if kind == ProjectKind::World { tr("Установить карту") } else { tr("Установить") })).clicked() {
             action = CardAction::Install(p.id.clone());
         }
         if ui.button(tr("Подробнее")).clicked() {
@@ -220,7 +220,7 @@ impl App {
                 let i = self.instances.iter().find(|i| &i.id == id)?;
                 // ресурспаки и шейдеры не зависят от загрузчика и лежат в своих папках
                 let kind = match self.store_kind {
-                    ProjectKind::ResourcePack | ProjectKind::Shader => self.store_kind,
+                    ProjectKind::ResourcePack | ProjectKind::Shader | ProjectKind::World => self.store_kind,
                     _ => ProjectKind::Mod,
                 };
                 Some(Dest {
@@ -287,7 +287,7 @@ impl App {
                 return None;
             }
             let kind = match self.store_kind {
-                ProjectKind::ResourcePack | ProjectKind::Shader => self.store_kind,
+                ProjectKind::ResourcePack | ProjectKind::Shader | ProjectKind::World => self.store_kind,
                 _ => ProjectKind::Mod,
             };
             return Some(SearchQuery {
@@ -308,7 +308,7 @@ impl App {
         Some(SearchQuery {
             text,
             mc_version: if filter { Some(d.mc) } else { manual_mc },
-            loader: if d.plugin_core.is_some() || matches!(d.kind, ProjectKind::ResourcePack | ProjectKind::Shader) {
+            loader: if d.plugin_core.is_some() || matches!(d.kind, ProjectKind::ResourcePack | ProjectKind::Shader | ProjectKind::World) {
                 None
             } else if filter {
                 Some(d.loader)
@@ -375,9 +375,24 @@ impl App {
 
     fn store_install_file(&mut self, f: StoreFile) {
         let Some(d) = self.store_dest() else {
-            self.status = tr("Выберите сборку или сервер, куда ставить");
+            self.status = tr("Выберите сборку, куда ставить карту");
             return;
         };
+        if d.kind == ProjectKind::World {
+            let world_name = self.store_detail.as_ref()
+                .map(|detail| detail.project.title.clone())
+                .unwrap_or_else(|| f.file_name.clone());
+            self.begin(tr("Установка карты"));
+            let (store, p, n, cache) = (self.core.store(), self.progress.clone(), self.notifier(), self.core.paths.cache_dir());
+            self.rt.spawn(async move {
+                let res = store.install_world_file(&f, &world_name, &d.dir, &cache, &p)
+                    .await
+                    .map(|path| tf!("Карта установлена: {}", path.display()))
+                    .map_err(|e| format!("{e:#}"));
+                n.send(Msg::TaskFinished(res));
+            });
+            return;
+        }
         self.begin(tr("Установка"));
         let (store, p, n) = (self.core.store(), self.progress.clone(), self.notifier());
         self.rt.spawn(async move {
@@ -398,9 +413,25 @@ impl App {
 
     fn store_install(&mut self, project_id: String) {
         let Some(d) = self.store_dest() else {
-            self.status = tr("Выберите сборку или сервер, куда ставить");
+            self.status = tr("Выберите сборку, куда ставить карту");
             return;
         };
+        if d.kind == ProjectKind::World {
+            let world_name = self.store_results.iter()
+                .find(|item| item.id == project_id)
+                .map(|item| item.title.clone())
+                .unwrap_or_else(|| tr("Карта"));
+            self.begin(tr("Установка карты"));
+            let (store, source, p, n, cache) = (self.core.store(), self.store_source, self.progress.clone(), self.notifier(), self.core.paths.cache_dir());
+            self.rt.spawn(async move {
+                let res = store.install_world_project(source, &project_id, &world_name, &d.mc, &d.dir, &cache, &p)
+                    .await
+                    .map(|path| tf!("Карта установлена: {}", path.display()))
+                    .map_err(|e| format!("{e:#}"));
+                n.send(Msg::TaskFinished(res));
+            });
+            return;
+        }
         self.begin(tr("Установка"));
         let (store, source, p, n) = (self.core.store(), self.store_source, self.progress.clone(), self.notifier());
         self.rt.spawn(async move {
@@ -440,7 +471,7 @@ impl App {
 
     /// Что уже лежит в папке цели (для скрытия «Установить» у установленного, в т. ч. из другого магазина).
     fn ensure_installed_index(&mut self) {
-        if self.effective_kind() == ProjectKind::Modpack || self.store_installed_for == self.store_target {
+        if matches!(self.effective_kind(), ProjectKind::Modpack | ProjectKind::World) || self.store_installed_for == self.store_target {
             return;
         }
         self.store_installed_for = self.store_target.clone();
@@ -529,7 +560,7 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn store_card(&mut self, ui: &mut egui::Ui, p: &StoreProject, tiles: bool, kind: ProjectKind, show_sides: bool, dest_ok: bool) -> CardAction {
-        let installed = if kind == ProjectKind::Modpack {
+        let installed = if matches!(kind, ProjectKind::Modpack | ProjectKind::World) {
             None
         } else {
             find_installed(p, &self.store_installed).map(|(e, same)| (e.file_name.clone(), e.source.clone(), same))
@@ -624,6 +655,11 @@ impl App {
                 }
             }
         });
+        if kind == ProjectKind::World && self.store_source == Source::Modrinth {
+            ui.small(tr("На Modrinth карты публикуются как Modpack с обязательной зависимостью Better Worlds; обычные сборки отфильтрованы."));
+        } else if kind == ProjectKind::World && self.store_source == Source::CurseForge {
+            ui.small(tr("На CurseForge используется отдельная категория Minecraft Worlds."));
+        }
 
         if self.target_is_server() {
             match self.store_dest() {
@@ -636,6 +672,10 @@ impl App {
                     ui.small(tf!("Показываются только {}, подходящие для этого сервера (Minecraft {}).", what, d.mc));
                 }
             }
+        } else if kind == ProjectKind::World && self.store_target.is_none() {
+            ui.small(tr("Просмотр карт без сборки. Чтобы установить мир, выберите сборку выше."));
+        } else if kind == ProjectKind::World {
+            ui.small(tr("Карты распаковываются в папку saves выбранной сборки. Существующие миры не перезаписываются."));
         } else if self.store_target.is_none() && kind != ProjectKind::Modpack {
             ui.small(tr("Просмотр без сборки: показан весь каталог. Чтобы установить мод, выберите сборку или сервер выше."));
         } else if kind == ProjectKind::Mod {
@@ -648,7 +688,12 @@ impl App {
         }
         let mut changed = false;
         if kind != ProjectKind::Modpack && self.store_target.is_some() {
-            changed |= ui.checkbox(&mut self.store_filter, tr("Только подходящие выбранной цели (версия игры и загрузчик)")).changed();
+            let label = if kind == ProjectKind::World {
+                tr("Только подходящие по версии Minecraft")
+            } else {
+                tr("Только подходящие выбранной цели (версия игры и загрузчик)")
+            };
+            changed |= ui.checkbox(&mut self.store_filter, label).changed();
         }
         let cats = self.store_categories.get(&(self.store_source, kind)).cloned().unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
@@ -692,8 +737,8 @@ impl App {
                 }
             }
         });
-        let loaderless = matches!(kind, ProjectKind::ResourcePack | ProjectKind::Shader);
-        if kind == ProjectKind::Modpack || ((!self.store_filter || self.store_target.is_none()) && !self.target_is_server() && !loaderless) {
+        let loaderless = matches!(kind, ProjectKind::ResourcePack | ProjectKind::Shader | ProjectKind::World);
+        if kind == ProjectKind::Modpack || ((!self.store_filter || self.store_target.is_none()) && !self.target_is_server() && (!loaderless || kind == ProjectKind::World)) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(tr("Версия игры:"));
                 let mc_text = if self.store_manual_mc.is_empty() { tr("Любая").to_string() } else { self.store_manual_mc.clone() };
@@ -703,15 +748,17 @@ impl App {
                         changed |= ui.selectable_value(&mut self.store_manual_mc, v.clone(), v).changed();
                     }
                 });
-                ui.label(tr("Загрузчик:"));
-                egui::ComboBox::from_id_salt("store_ld")
-                    .selected_text(self.store_manual_loader.map(|l| l.label().to_string()).unwrap_or_else(|| tr("Любой")))
-                    .show_ui(ui, |ui| {
-                        changed |= ui.selectable_value(&mut self.store_manual_loader, None, tr("Любой")).changed();
-                        for l in [Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge] {
-                            changed |= ui.selectable_value(&mut self.store_manual_loader, Some(l), l.label()).changed();
-                        }
-                    });
+                if !loaderless {
+                    ui.label(tr("Загрузчик:"));
+                    egui::ComboBox::from_id_salt("store_ld")
+                        .selected_text(self.store_manual_loader.map(|l| l.label().to_string()).unwrap_or_else(|| tr("Любой")))
+                        .show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(&mut self.store_manual_loader, None, tr("Любой")).changed();
+                            for l in [Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge] {
+                                changed |= ui.selectable_value(&mut self.store_manual_loader, Some(l), l.label()).changed();
+                            }
+                        });
+                }
             });
         }
         if changed {
@@ -982,7 +1029,7 @@ impl App {
                                 if ui.add_enabled(idle, egui::Button::new(tr("Установить эту версию сборки"))).clicked() {
                                     install_pack = Some(f.clone());
                                 }
-                            } else if d.project.allow_distribution && ui.add_enabled(idle && dest.is_some(), egui::Button::new(tr("Установить эту версию"))).clicked() {
+                            } else if d.project.allow_distribution && ui.add_enabled(idle && dest.is_some(), egui::Button::new(if d.kind == ProjectKind::World { tr("Установить эту карту") } else { tr("Установить эту версию") })).clicked() {
                                 install = Some(f.clone());
                             }
                         });
@@ -1044,5 +1091,9 @@ fn loader_summary(f: &StoreFile) -> String {
 
 /// Подходит ли файл цели установки (версия игры и загрузчик).
 fn file_matches(f: &StoreFile, d: &Dest) -> bool {
-    f.matches_target(&d.mc, d.loader, d.plugin_core.is_some())
+    if d.kind == ProjectKind::World {
+        f.matches_target(&d.mc, Loader::Vanilla, true)
+    } else {
+        f.matches_target(&d.mc, d.loader, d.plugin_core.is_some())
+    }
 }
