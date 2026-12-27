@@ -219,7 +219,7 @@ fn has_legacy_version_info(installer: &Path) -> Result<bool> {
     let mut text = String::new();
     entry.read_to_string(&mut text)?;
     let profile: serde_json::Value =
-        serde_json::from_str(text.trim_start_matches('\\u{feff}'))?;
+        serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
     Ok(profile.get("versionInfo").is_some())
 }
 
