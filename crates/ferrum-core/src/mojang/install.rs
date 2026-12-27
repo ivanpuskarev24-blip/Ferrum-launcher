@@ -252,7 +252,7 @@ pub async fn prepare(
             let exclude = lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default();
             natives.push((dest.clone(), exclude));
             if !dest.exists() && seen.insert(dest.clone()) {
-                jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size });
+                jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size, curseforge_key: None });
             }
         }
     }

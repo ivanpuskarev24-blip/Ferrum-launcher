@@ -306,7 +306,7 @@ async fn fetch_part(c: reqwest::Client, url: String, dest: PathBuf, size: u64, p
             rq = rq.header("Authorization", format!("Bearer {}", BUILTIN_TOKEN.trim()));
         }
         match rq.send().await {
-            Ok(resp) if resp.status().is_success() => match crate::http::save_response(&c, resp, &dest, None, Some(&counted), None).await {
+            Ok(resp) if resp.status().is_success() => match crate::http::save_response(&c, resp, &dest, None, Some(&counted)).await {
                 Ok(()) if size == 0 || got(&dest) == size => return Ok(()),
                 Ok(()) => last = anyhow!("{}", tf!("часть файла получена не полностью: {}", url)),
                 Err(e) => last = e,
