@@ -1523,6 +1523,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_messages();
+        // Присутствие друзей не зависит от того, открыта ли сейчас вкладка «Друзья».
+        self.start_presence();
         if !self.packs_boot {
             self.packs_boot = true;
             let core = self.core.clone();
