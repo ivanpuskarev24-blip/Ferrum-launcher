@@ -164,7 +164,7 @@ pub async fn install(
     let installer = paths.cache_dir().join(fname);
     http::download_file(c, &url, &installer, None, Some(progress)).await?;
 
-    if loader == Loader::Forge && is_legacy(mc) {
+    if loader == Loader::Forge && is_legacy(mc) && has_legacy_version_info(&installer)? {
         let (p, i) = (paths.clone(), installer.clone());
         let mc = mc.to_string();
         return tokio::task::spawn_blocking(move || install_legacy(&p, &i, &mc)).await?;
@@ -204,6 +204,23 @@ pub async fn install(
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         )
     )
+}
+
+/// Проверяет фактическую структуру установщика. Встречаются архивы старых версий,
+/// в которых вместо V1-блока versionInfo лежит отдельный version.json.
+/// Их нельзя разбирать через install_legacy — следует передать установку самому Forge installer.
+fn has_legacy_version_info(installer: &Path) -> Result<bool> {
+    let f = std::fs::File::open(installer)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f))?;
+    let mut entry = match zip.by_name("install_profile.json") {
+        Ok(entry) => entry,
+        Err(_) => return Ok(false),
+    };
+    let mut text = String::new();
+    entry.read_to_string(&mut text)?;
+    let profile: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\\u{feff}'))?;
+    Ok(profile.get("versionInfo").is_some())
 }
 
 /// Старый Forge (1.7.10 … 1.12.2): достаём versionInfo и universal-jar прямо из установщика.
@@ -294,6 +311,39 @@ mod tests {
         assert!(is_legacy("1.12.2"));
         assert!(!is_legacy("1.16.5"));
         assert!(!is_legacy("1.20.1"));
+    }
+
+    #[test]
+    fn installer_format_detection_distinguishes_legacy_and_version_json_profiles() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-installer-format-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let legacy = dir.join("legacy-installer.jar");
+        {
+            let f = std::fs::File::create(&legacy).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("install_profile.json", opts).unwrap();
+            z.write_all(br#"{"install":{"path":"net.minecraftforge:forge:test","filePath":"forge.jar"},"versionInfo":{"id":"legacy"}} "#).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(has_legacy_version_info(&legacy).unwrap());
+
+        let modern = dir.join("modern-installer.jar");
+        {
+            let f = std::fs::File::create(&modern).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("install_profile.json", opts).unwrap();
+            z.write_all(br#"{"install":{"minecraft":"1.7.10"},"libraries":[]}"#).unwrap();
+            z.start_file("version.json", opts).unwrap();
+            z.write_all(br#"{"id":"1.7.10-Forge-modern","libraries":[]}"#).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(!has_legacy_version_info(&modern).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

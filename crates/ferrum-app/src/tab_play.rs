@@ -444,13 +444,32 @@ impl App {
         let mut actions: Vec<ModAction> = Vec::new();
         let upd: Vec<ferrum_core::store::updates::UpdateItem> = self.updates.get(&format!("i:{}", inst.id)).map(|s| s.items.clone()).unwrap_or_default();
         egui::ScrollArea::vertical().id_salt("mods_scroll").max_height(320.0).show(ui, |ui| {
-            egui::Grid::new("mods_grid").striped(true).num_columns(7).show(ui, |ui| {
-                for m in &self.mods {
+            for m in &self.mods {
+                ui.horizontal_wrapped(|ui| {
                     let mut en = m.enabled;
                     if ui.checkbox(&mut en, "").changed() {
                         actions.push(ModAction::Toggle(m.file_name.clone(), en));
                     }
-                    ui.label(&m.name).on_hover_text(&m.file_name);
+                    ui.add_sized(
+                        egui::vec2(160.0, ui.spacing().interact_size.y),
+                        egui::Label::new(&m.name).truncate(),
+                    )
+                    .on_hover_text(&m.file_name);
+
+                    // Удаление находится рядом с названием, а не в последнем столбце
+                    // широкой таблицы, который раньше обрезался на небольших окнах.
+                    if self.del_confirm.as_deref() == Some(m.file_name.as_str()) {
+                        ui.colored_label(theme::BAD, tr("Удалить?"));
+                        if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Да"))).clicked() {
+                            actions.push(ModAction::Delete(m.file_name.clone()));
+                        }
+                        if ui.button(tr("Нет")).clicked() {
+                            actions.push(ModAction::CancelDelete);
+                        }
+                    } else if ui.small_button("🗑").on_hover_text(tr("Удалить мод из сборки")).clicked() {
+                        actions.push(ModAction::AskDelete(m.file_name.clone()));
+                    }
+
                     ui.weak(if m.version.contains("${") { "—" } else { m.version.as_str() });
                     let color = match m.side {
                         Side::Client => theme::WARN,
@@ -459,11 +478,12 @@ impl App {
                         Side::Unknown => theme::BAD,
                     };
                     ui.colored_label(color, m.side.label()).on_hover_text(&m.reason);
+
                     let cur = if m.overridden { Some(m.side) } else { None };
                     let mut pick = cur;
                     egui::ComboBox::from_id_salt(format!("ov_{}", m.file_name))
                         .selected_text(if m.overridden { tr("вручную") } else { tr("авто") })
-                        .width(80.0)
+                        .width(76.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut pick, None, tr("авто"));
                             ui.selectable_value(&mut pick, Some(Side::Client), tr("клиент"));
@@ -473,34 +493,25 @@ impl App {
                     if pick != cur {
                         actions.push(ModAction::Override(m.file_name.clone(), pick));
                     }
+
                     let key = m.file_name.trim_end_matches(".disabled");
-                    match upd.iter().find(|u| u.kind == ProjectKind::Mod && u.key == key) {
-                        Some(u) => {
-                            let lv = if u.latest.version_name.trim().is_empty() { &u.latest.file_name } else { &u.latest.version_name };
-                            if ui.add_enabled(self.busy == 0, egui::Button::new(tf!("Обновить до {}", lv))).clicked() {
-                                actions.push(ModAction::Update(crate::tab_updates::item_id(u)));
-                            }
-                        }
-                        None => {
-                            ui.label("");
+                    if let Some(u) = upd.iter().find(|u| u.kind == ProjectKind::Mod && u.key == key) {
+                        let lv = if u.latest.version_name.trim().is_empty() {
+                            &u.latest.file_name
+                        } else {
+                            &u.latest.version_name
+                        };
+                        if ui
+                            .add_enabled(self.busy == 0, egui::Button::new(tr("Обновить")))
+                            .on_hover_text(tf!("Обновить до {}", lv))
+                            .clicked()
+                        {
+                            actions.push(ModAction::Update(crate::tab_updates::item_id(u)));
                         }
                     }
-                    if self.del_confirm.as_deref() == Some(m.file_name.as_str()) {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(theme::BAD, tr("Удалить?"));
-                            if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Да"))).clicked() {
-                                actions.push(ModAction::Delete(m.file_name.clone()));
-                            }
-                            if ui.button(tr("Нет")).clicked() {
-                                actions.push(ModAction::CancelDelete);
-                            }
-                        });
-                    } else if ui.button("🗑").on_hover_text(tr("Удалить мод из сборки")).clicked() {
-                        actions.push(ModAction::AskDelete(m.file_name.clone()));
-                    }
-                    ui.end_row();
-                }
-            });
+                });
+                ui.separator();
+            }
         });
         if actions.is_empty() {
             return;
