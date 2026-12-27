@@ -424,7 +424,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_files_response() {    #[test]
     fn better_world_marker_identifies_map_projects() {
         let versions: Vec<VersionResp> = serde_json::from_str(r#"[
             {"id":"v1","project_id":"map","dependencies":[{"project_id":"RTVJw4FT","dependency_type":"required"}]},
@@ -436,7 +435,8 @@ mod tests {
         assert_eq!(kind_str(ProjectKind::World), "modpack");
     }
 
-
+    #[test]
+    fn version_files_response() {
         let v: serde_json::Value = serde_json::from_str(r#"{"abc":{"id":"V1","project_id":"P1","name":"x"},"def":{"name":"broken"}}"#).unwrap();
         let m = parse_version_files(&v);
         assert_eq!(m.len(), 1);

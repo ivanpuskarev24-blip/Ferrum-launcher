@@ -430,12 +430,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn category_params_and_filter() {    #[test]
     fn worlds_have_their_own_curseforge_class() {
         assert_eq!(class_id(ProjectKind::World), 17);
     }
 
-
+    #[test]
+    fn category_params_and_filter() {
         assert_eq!(category_param(&[]), None);
         assert_eq!(category_param(&["".into()]), None);
         assert_eq!(category_param(&["423".into()]), Some(("categoryId", "423".into())));

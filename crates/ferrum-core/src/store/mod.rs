@@ -456,8 +456,6 @@ impl Store {
         }
     }
 
-    /// Ставит мод (и обязательные зависимости) в папку mods сборки; пишет учёт в ferrum-mods.json.
-    pub async fn install_mod(
     /// Устанавливает карту в saves выбранной сборки.
     pub async fn install_world_project(
         &self,
@@ -539,7 +537,8 @@ impl Store {
         extracted
     }
 
-
+    /// Ставит мод (и обязательные зависимости) в папку mods сборки; пишет учёт в ferrum-mods.json.
+    pub async fn install_mod(
         &self,
         source: Source,
         project_id: &str,
