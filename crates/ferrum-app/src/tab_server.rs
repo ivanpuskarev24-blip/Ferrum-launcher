@@ -215,7 +215,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             let can_start = self.busy == 0 && self.server_running.is_none() && eula;
-            if ui.add_enabled(can_start, egui::Button::new(egui::RichText::new(tr("Запустить")).strong().color(theme::ACCENT))).clicked() {
+            if ui.add_enabled(can_start, egui::Button::new(egui::RichText::new(tr("Запустить")).strong().color(theme::accent()))).clicked() {
                 self.start_server();
             }
             if ui.add_enabled(running_this, egui::Button::new(tr("Остановить"))).clicked() {
@@ -331,7 +331,7 @@ impl App {
                 } else if l.contains("/WARN") {
                     theme::WARN
                 } else if l.starts_with("[Ferrum]") {
-                    theme::ACCENT
+                    theme::accent()
                 } else {
                     ui.visuals().text_color()
                 };
@@ -403,7 +403,7 @@ impl App {
                         if !info.supports_plugins {
                             let color = match r.side {
                                 Side::Client => theme::WARN,
-                                Side::Server => theme::ACCENT,
+                                Side::Server => theme::accent(),
                                 Side::Both => theme::OK,
                                 Side::Unknown => theme::BAD,
                             };

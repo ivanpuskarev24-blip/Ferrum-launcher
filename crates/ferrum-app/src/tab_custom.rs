@@ -32,7 +32,7 @@ impl App {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(70, 46, 34));
         let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), theme::ACCENT);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(size * 0.5), theme::accent());
     }
 
     fn instance_icon(&mut self, id: &str) -> Option<egui::TextureHandle> {
@@ -313,7 +313,7 @@ impl App {
             ui.horizontal(|ui| {
                 let can = self.busy == 0 && !self.custom_name.trim().is_empty() && (!generic || !self.custom_mc.is_empty());
                 let _ = generic;
-                if ui.add_enabled(can, egui::Button::new(egui::RichText::new(if plan.is_server_pack && self.custom_as_server { tr("Установить сервер") } else { tr("Установить") }).strong().color(theme::ACCENT))).clicked() {
+                if ui.add_enabled(can, egui::Button::new(egui::RichText::new(if plan.is_server_pack && self.custom_as_server { tr("Установить сервер") } else { tr("Установить") }).strong().color(theme::accent()))).clicked() {
                     install = true;
                 }
                 if ui.button(tr("Выбрать другой файл")).clicked() {

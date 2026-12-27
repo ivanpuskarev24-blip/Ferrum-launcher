@@ -162,7 +162,7 @@ impl App {
             let can = self.busy == 0 && !self.net_ticket_input.trim().is_empty();
             let mut play = false;
             ui.horizontal_wrapped(|ui| {
-                let button = egui::Button::new(egui::RichText::new(tr("Подключиться и играть")).strong().color(theme::ACCENT));
+                let button = egui::Button::new(egui::RichText::new(tr("Подключиться и играть")).strong().color(theme::accent()));
                 play = ui
                     .add_enabled(can && self.game_running.is_none(), button)
                     .on_hover_text(tr("Лаунчер поставит такую же сборку, как у друга, запустит игру и зайдёт в его мир"))

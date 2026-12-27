@@ -29,7 +29,7 @@ impl App {
     fn instance_list(&mut self, ui: &mut egui::Ui) {
         ui.heading(tr("Сборки"));
         egui::CollapsingHeader::new(tr("Новая сборка")).default_open(self.instances.is_empty()).show(ui, |ui| self.new_instance_form(ui));
-        if ui.add(egui::Button::new(egui::RichText::new(tr("Загрузить свою сборку")).strong().color(theme::ACCENT))).clicked() {
+        if ui.add(egui::Button::new(egui::RichText::new(tr("Загрузить свою сборку")).strong().color(theme::accent()))).clicked() {
             self.custom_open = true;
         }
         ui.small(tr("Архив или папка с сборкой — лаунчер сам всё разложит"));
@@ -308,7 +308,7 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             let can_play = self.busy == 0 && self.game_running.is_none();
-            if ui.add_enabled(can_play, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::ACCENT))).clicked() {
+            if ui.add_enabled(can_play, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::accent()))).clicked() {
                 self.launch_selected();
             }
             if ui.button(tr("Папка игры")).clicked() {
@@ -473,7 +473,7 @@ impl App {
                     ui.weak(if m.version.contains("${") { "—" } else { m.version.as_str() });
                     let color = match m.side {
                         Side::Client => theme::WARN,
-                        Side::Server => theme::ACCENT,
+                        Side::Server => theme::accent(),
                         Side::Both => theme::OK,
                         Side::Unknown => theme::BAD,
                     };

@@ -179,7 +179,7 @@ impl App {
                     if let Some(h) = st.hosting.as_ref().filter(|_| st.online) {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(tf!("Открыт мир «{}» · {} {} · модов: {}", h.title, h.loader.label(), h.mc_version, h.mods));
-                            let button = egui::Button::new(egui::RichText::new(tr("Играть вместе")).strong().color(theme::ACCENT));
+                            let button = egui::Button::new(egui::RichText::new(tr("Играть вместе")).strong().color(theme::accent()));
                             if ui.add_enabled(can_join, button).clicked() {
                                 join = Some(f.clone());
                             }

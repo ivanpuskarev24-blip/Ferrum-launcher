@@ -93,7 +93,7 @@ fn show_preview(ui: &mut egui::Ui, pv: &Preview, size: egui::Vec2, title: &str) 
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             ui.painter().rect_filled(rect, 6.0, ui.visuals().faint_bg_color);
             let letter = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(44.0), theme::ACCENT.gamma_multiply(0.35));
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(44.0), theme::accent().gamma_multiply(0.35));
         }
         Preview::Ready(id, tex) => {
             cover_image(ui, *id, *tex, size);
@@ -169,7 +169,7 @@ fn card_content(
                 if ss == "unsupported" {
                     ui.colored_label(theme::WARN, tr("только клиент"));
                 } else if cs == "unsupported" {
-                    ui.colored_label(theme::ACCENT, tr("только сервер"));
+                    ui.colored_label(theme::accent(), tr("только сервер"));
                 }
             }
         });
