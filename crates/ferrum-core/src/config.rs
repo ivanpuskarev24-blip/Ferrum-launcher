@@ -42,6 +42,8 @@ pub struct Config {
     pub packs_author: String,
     /// Быть «в сети» для друзей (вкладка «Друзья»).
     pub friends_online: bool,
+    /// Открытый «для сети» мир и запущенный сервер виден друзьям из списка: они могут зайти в один клик.
+    pub share_worlds: bool,
     pub packs_token: String,
     /// Прокси для всех загрузок: http://host:port, https://… или socks5://host:port (пусто = без прокси).
     pub proxy_url: String,
@@ -88,6 +90,7 @@ impl Default for Config {
             share_options: true,
             packs_author: String::new(),
             friends_online: true,
+            share_worlds: true,
             packs_token: String::new(),
             proxy_url: String::new(),
             mirror_mode: "fallback".into(),

@@ -5,6 +5,7 @@ use crate::theme;
 use eframe::egui;
 use ferrum_core::mods::Side;
 use ferrum_core::server::{self, runner::ServerEvent, ServerCore};
+use ferrum_core::net::share::{self, Share};
 
 impl App {
     pub fn ui_server(&mut self, ui: &mut egui::Ui) {
@@ -116,6 +117,21 @@ impl App {
         let Some(entry) = self.selected_server().cloned() else { return };
         self.server_restart_at = None; // ручной запуск отменяет отложенный перезапуск
         self.start_server_entry(entry);
+    }
+
+    /// Показывает друзьям запущенный сервер (моды читаются и хэшируются в фоне).
+    pub fn share_server(&mut self) {
+        if !self.core.config.share_worlds {
+            return;
+        }
+        let Some(entry) = self.server_running.as_ref().and_then(|id| self.servers.iter().find(|s| &s.id == id)).cloned() else { return };
+        let source = entry.source_instance.as_ref().and_then(|i| self.instances.iter().find(|x| &x.id == i)).cloned();
+        let nick = self.ely.as_ref().map_or_else(|| self.core.config.username.clone(), |a| a.username.clone());
+        let (paths, port, n) = (self.core.paths.clone(), self.server_port.unwrap_or(25565), self.notifier());
+        self.rt.spawn_blocking(move || {
+            let world = Box::new(Share::of_server(&paths, &entry, source.as_ref(), &nick, port));
+            n.send(Msg::ServerShared { id: entry.id.clone(), world });
+        });
     }
 
     pub fn start_server_entry(&mut self, entry: ferrum_core::server::ServerEntry) {
@@ -232,8 +248,20 @@ impl App {
                 self.refresh_lists();
             }
         });
+        if share::server_checks_license(&dir) {
+            ui.colored_label(theme::WARN, tr("Включена проверка лицензии (online-mode): с офлайн-ником на сервер не зайти."));
+            if ui.button(tr("Выключить проверку (после перезапуска сервера)")).clicked() {
+                match server::set_property(&dir, "online-mode", "false") {
+                    Ok(()) => self.props_for = None,
+                    Err(e) => self.status = tf!("Ошибка: {}", format!("{e:#}")),
+                }
+            }
+        }
         if running_this {
             ui.colored_label(theme::OK, tr("Сервер работает"));
+            if self.core.config.share_worlds {
+                ui.small(tr("Друзья из списка могут зайти кнопкой «Играть вместе» во вкладке «Друзья»."));
+            }
             if self.server_announce_stop.is_some() {
                 ui.small(tr("Виден в «Сетевая игра → Локальная сеть» (запись «Ferrum: …»), адрес localhost тоже работает."));
             }

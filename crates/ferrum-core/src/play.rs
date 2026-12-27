@@ -131,6 +131,19 @@ impl Core {
         loader_version: Option<String>,
         p: &SharedProgress,
     ) -> Result<Instance> {
+        self.create_instance_marked(name, mc, loader, loader_version, None, p).await
+    }
+
+    /// То же; `join_host` помечает сборку для игры с другом сразу, чтобы оборванная загрузка не плодила дубли.
+    pub(crate) async fn create_instance_marked(
+        &self,
+        name: &str,
+        mc: &str,
+        loader: Loader,
+        loader_version: Option<String>,
+        join_host: Option<String>,
+        p: &SharedProgress,
+    ) -> Result<Instance> {
         p.reset(&tr("Создание сборки"));
         let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
         let (lv, version_id) = if loader == Loader::Vanilla {
@@ -148,7 +161,11 @@ impl Core {
             let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, loader, mc, &lv, p).await?;
             (Some(lv), id)
         };
-        let inst = instance::create(&self.paths, name, mc, loader, lv, &version_id)?;
+        let mut inst = instance::create(&self.paths, name, mc, loader, lv, &version_id)?;
+        if join_host.is_some() {
+            inst.join_host = join_host;
+            instance::save(&self.paths, &inst)?;
+        }
         self.install_instance(&inst, p)
             .await
             .map_err(|e| anyhow!("{}", tf!("сборка «{}» создана, но файлы игры скачаны не полностью: {}", inst.name, format!("{e:#}"))))?;
@@ -222,6 +239,11 @@ impl Core {
 
     /// Запускает игру. Строки лога приходят в `GameProcess::lines`.
     pub async fn launch(&self, inst: &Instance, account: &Account, p: &SharedProgress) -> Result<(GameProcess, LaunchCommand)> {
+        self.launch_with(inst, account, None, p).await
+    }
+
+    /// То же, но игра сразу после запуска заходит на `server`.
+    pub async fn launch_with(&self, inst: &Instance, account: &Account, server: Option<(&str, u16)>, p: &SharedProgress) -> Result<(GameProcess, LaunchCommand)> {
         let resolved = self.install_instance(inst, p).await?;
         let java = self.java_for(inst.java_path.as_deref(), resolved.required_java, p).await?;
         let game_dir = instance::game_dir(&self.paths, &inst.id);
@@ -232,11 +254,14 @@ impl Core {
         }
         let mut jvm = inst.jvm_args.clone().unwrap_or_else(|| self.config.default_jvm_args.clone());
         if let Some(root) = &account.authlib_root {
-            // скины и вход на серверах Ely.by; без injector игра всё равно запустится
-            p.set_label(&tr("Подготовка входа Ely.by"));
+            // Ely.by — скины и вход на серверах; иначе это заглушка входа для мира друга
+            let ely = root == crate::auth::ELY_INJECTOR_ROOT;
+            p.set_label(&if ely { tr("Подготовка входа Ely.by") } else { tr("Подготовка входа в мир друга") });
             match crate::auth::ensure_injector(&self.paths, &self.http).await {
                 Ok(jar) => jvm = format!("{} {jvm}", crate::auth::agent_arg(&jar, root)),
-                Err(e) => p.set_label(&tf!("Не удалось скачать authlib-injector ({}) — скины Ely.by не будут работать", format!("{e:#}"))),
+                // без injector игра с Ely.by всё равно запустится, только без скинов
+                Err(e) if ely => p.set_label(&tf!("Не удалось скачать authlib-injector ({}) — скины Ely.by не будут работать", format!("{e:#}"))),
+                Err(e) => return Err(e.context(tr("Не удалось скачать authlib-injector — без него мир друга не пустит офлайн-игрока"))),
             }
         }
         let cmd = launch::build_command(&LaunchOptions {
@@ -249,6 +274,7 @@ impl Core {
             jvm_args: &jvm,
             resolution: inst.resolution,
             fullscreen: inst.fullscreen,
+            server,
         })?;
         let proc = launch::spawn(&cmd)?;
         Ok((proc, cmd))

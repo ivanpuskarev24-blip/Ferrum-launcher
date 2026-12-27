@@ -3,6 +3,7 @@ use crate::i18n::tr;
 use crate::theme;
 use eframe::egui;
 use ferrum_core::net::friends::{self, Friend, Presence};
+use ferrum_core::net::share::Owner;
 use ferrum_core::net::tunnel::PathKind;
 use ferrum_core::tf;
 
@@ -21,15 +22,15 @@ fn ago(secs: u64) -> String {
 }
 
 impl App {
-    fn start_presence(&mut self) {
+    pub fn start_presence(&mut self) {
         if self.presence.is_some() || self.presence_starting || !self.core.config.friends_online {
             return;
         }
         self.presence_starting = true;
         self.friends = friends::load_friends(&self.core.paths);
-        let (paths, name, n) = (self.core.paths.clone(), self.core.config.username.clone(), self.notifier());
+        let (paths, name, n, share) = (self.core.paths.clone(), self.core.config.username.clone(), self.notifier(), self.share.clone());
         self.rt.spawn(async move {
-            let res = Presence::start(&paths, &name).await.map(std::sync::Arc::new).map_err(|e| format!("{e:#}"));
+            let res = Presence::start(&paths, &name, share).await.map(std::sync::Arc::new).map_err(|e| format!("{e:#}"));
             n.send(Msg::PresenceStarted(res));
         });
     }
@@ -62,10 +63,21 @@ impl App {
                 }
             }
         }
-        if let Some(p) = &self.presence {
-            let status = if self.game_running.is_some() { tr("Играет в Minecraft") } else { tr("В лаунчере") };
-            p.set_me(&self.core.config.username, &status);
+        let mut share_worlds = self.core.config.share_worlds;
+        if ui
+            .checkbox(&mut share_worlds, tr("Пускать друзей в мой мир («Играть вместе»)"))
+            .on_hover_text(tr("Друзья из списка увидят ваш открытый мир или сервер и смогут получить ваши моды и их настройки. Миры, скриншоты, пароли и токены не передаются."))
+            .changed()
+        {
+            self.core.config.share_worlds = share_worlds;
+            let _ = self.core.config.save(&self.core.paths);
+            if !share_worlds {
+                self.share.set(Owner::Game, None);
+                self.share.set(Owner::Server, None);
+            }
         }
+        ui.small(tr("Чтобы друг зашёл к вам: запустите сборку, откройте мир и в меню игры нажмите «Открыть для сети». У друга здесь появится «Играть вместе» — сборка поставится сама."));
+        self.update_presence_status();
         if self.presence_starting {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -111,8 +123,14 @@ impl App {
             ui.weak(m);
         }
 
+        if let Some(e) = &self.join_error {
+            ui.colored_label(theme::BAD, tf!("Не получилось зайти: {}", e));
+        }
+
         let snap = self.presence.as_ref().map(|p| p.snapshot()).unwrap_or_default();
         let mut remove: Option<String> = None;
+        let mut join: Option<Friend> = None;
+        let can_join = self.can_join();
         ui.add_space(6.0);
         if self.friends.is_empty() {
             ui.weak(tr("Список пуст. Добавьте код друга выше."));
@@ -146,6 +164,8 @@ impl App {
                                 }
                                 _ => {}
                             }
+                        } else if st.rejected {
+                            ui.colored_label(theme::WARN, tr("не добавил ваш код к себе"));
                         } else if st.last_seen > 0 {
                             ui.weak(tf!("не в сети · был {}", ago(st.last_seen)));
                         } else {
@@ -155,9 +175,24 @@ impl App {
                             remove = Some(f.id.clone());
                         }
                     });
+                    if let Some(h) = st.hosting.as_ref().filter(|_| st.online) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(tf!("Открыт мир «{}» · {} {} · модов: {}", h.title, h.loader.label(), h.mc_version, h.mods));
+                            let button = egui::Button::new(egui::RichText::new(tr("Играть вместе")).strong().color(theme::ACCENT));
+                            if ui.add_enabled(can_join, button).clicked() {
+                                join = Some(f.clone());
+                            }
+                        });
+                    }
                 });
             }
         });
+        if let Some(f) = join {
+            match self.presence.as_ref().and_then(|p| p.link(&f)) {
+                Some(link) => self.play_together(Some(link), Some(f.id), String::new()),
+                None => self.join_error = Some(tr("код друга повреждён — удалите его и добавьте заново")),
+            }
+        }
         if let Some(id) = remove {
             self.friends.retain(|f| f.id != id);
             let _ = friends::save_friends(&self.core.paths, &self.friends);

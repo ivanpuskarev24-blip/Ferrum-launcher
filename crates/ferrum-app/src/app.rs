@@ -90,6 +90,10 @@ pub enum Msg {
     PacksListed(Result<Vec<ferrum_core::packs::PackMeta>, String>),
     PresenceStarted(Result<std::sync::Arc<ferrum_core::net::friends::Presence>, String>),
     GameStarted { id: String, cmdline: String },
+    /// «Играть вместе» не получилось.
+    JoinFailed(String),
+    /// Сервер готов — его можно показывать друзьям.
+    ServerShared { id: String, world: Box<ferrum_core::net::share::Share> },
     /// Результат входа через Ely.by.
     ElyLogin(Result<ferrum_core::auth::ElyAccount, ferrum_core::auth::LoginError>),
     ElyLoggedOut,
@@ -310,6 +314,10 @@ pub struct App {
     pub friend_code: String,
     pub friend_name: String,
     pub friend_msg: Option<String>,
+    /// Что сейчас открыто для друзей: мир из игры или локальный сервер.
+    pub share: ferrum_core::net::share::ShareSlot,
+    /// Почему не вышло последнее «Играть вместе».
+    pub join_error: Option<String>,
     pub packs: Vec<ferrum_core::packs::PackMeta>,
     pub packs_loaded: bool,
     pub packs_loading: bool,
@@ -558,6 +566,8 @@ impl App {
             friend_code: String::new(),
             friend_name: String::new(),
             friend_msg: None,
+            share: Default::default(),
+            join_error: None,
             packs: Vec::new(),
             packs_loaded: false,
             packs_loading: false,
@@ -591,6 +601,11 @@ impl App {
         }
         app.load_mc_versions();
         app.check_update();
+        // друзья должны видеть нас и наш мир сразу, а не после захода во вкладку «Друзья»
+        app.friends = ferrum_core::net::friends::load_friends(&app.core.paths);
+        if !app.friends.is_empty() {
+            app.start_presence();
+        }
         app
     }
 
@@ -618,6 +633,14 @@ impl App {
             return;
         }
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+
+    /// Что друзья видят о нас в списке.
+    pub fn update_presence_status(&self) {
+        if let Some(p) = &self.presence {
+            let status = if self.game_running.is_some() { tr("Играет в Minecraft") } else { tr("В лаунчере") };
+            p.set_me(&self.core.config.username, &status);
+        }
     }
 
     pub fn begin(&mut self, label: impl AsRef<str>) {
@@ -726,6 +749,7 @@ impl App {
                 mod_overrides: Default::default(),
             pack_id: None,
             pack_updated: 0,
+            join_host: None,
             };
             self.instances = vec![inst];
             self.sel_inst = Some("demo".into());
@@ -956,6 +980,7 @@ impl App {
                     Ok(p) => {
                         self.presence = Some(p);
                         self.presence_error = None;
+                        self.update_presence_status();
                     }
                     Err(e) => self.presence_error = Some(e),
                 }
@@ -1062,7 +1087,12 @@ impl App {
             }
             Msg::GameStarted { id, cmdline } => {
                 self.busy = self.busy.saturating_sub(1);
+                // «Играть вместе» могло только что создать сборку
+                self.refresh_lists();
+                self.sel_inst = Some(id.clone());
+                self.mods_for = None;
                 self.game_running = Some(id);
+                self.update_presence_status();
                 self.game_started_at = Some(std::time::Instant::now());
                 self.game_log.clear();
                 Self::push_log(&mut self.game_log, format!("$ {cmdline}"));
@@ -1074,6 +1104,7 @@ impl App {
             Msg::GameLine(l) => Self::push_log(&mut self.game_log, l),
             Msg::GameExited { id, code } => {
                 self.game_running = None;
+                self.update_presence_status();
                 if self.core.config.minimize_on_game {
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1201,6 +1232,7 @@ impl App {
             Msg::ServerStarted { id, sync, ctl } => {
                 self.busy = self.busy.saturating_sub(1);
                 self.stop_server_announce();
+                self.share.set(ferrum_core::net::share::Owner::Server, None);
                 self.server_running = Some(id);
                 self.server_ctl = Some(ctl);
                 self.server_stopping = false;
@@ -1223,11 +1255,13 @@ impl App {
                 }
                 if lan::is_server_ready(&l) {
                     self.start_server_announce();
+                    self.share_server();
                 }
                 Self::push_log(&mut self.server_log, l);
             }
             Msg::ServerExited { id, code } => {
                 self.stop_server_announce();
+                self.share.set(ferrum_core::net::share::Owner::Server, None);
                 self.server_running = None;
                 self.server_ctl = None;
                 let asked = self.server_stopping;
@@ -1319,6 +1353,19 @@ impl App {
                         self.net_announce_stop = Some(stop);
                     }
                     Err(e) => self.status = tf!("Не удалось подключиться: {}", e),
+                }
+            }
+            Msg::JoinFailed(e) => {
+                self.busy = self.busy.saturating_sub(1);
+                self.status = tf!("Ошибка: {}", e);
+                self.join_error = Some(e);
+                // сборка могла успеть создаться, а моды в ней — обновиться
+                self.refresh_lists();
+                self.mods_for = None;
+            }
+            Msg::ServerShared { id, world } => {
+                if self.server_running.as_deref() == Some(id.as_str()) {
+                    self.share.set(ferrum_core::net::share::Owner::Server, Some(*world));
                 }
             }
             Msg::LanWorld(w) => {

@@ -1,5 +1,5 @@
 use super::Loader;
-use crate::http;
+use crate::http::{self, DownloadJob};
 use crate::mojang::install::{self, read_version_json, version_json_path};
 use crate::mojang::manifest::VersionManifest;
 use crate::paths::Paths;
@@ -100,6 +100,45 @@ pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Optio
     None
 }
 
+/// Библиотеки, перечисленные в установщике Forge/NeoForge (1.13+). Качаем их сами — в несколько потоков и с
+/// зеркалами: установщик увидит готовые файлы с верной суммой и не будет тянуть их по одному с одного сервера.
+pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<DownloadJob> {
+    let mut jobs = Vec::new();
+    let Ok(f) = std::fs::File::open(installer) else { return jobs };
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::BufReader::new(f)) else { return jobs };
+    let mut seen = std::collections::HashSet::new();
+    for name in ["install_profile.json", "version.json"] {
+        let mut text = String::new();
+        if !zip.by_name(name).is_ok_and(|mut e| e.read_to_string(&mut text).is_ok()) {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { continue };
+        for lib in v["libraries"].as_array().into_iter().flatten() {
+            let a = &lib["downloads"]["artifact"];
+            let (Some(path), Some(url), Some(sha1)) = (a["path"].as_str(), a["url"].as_str(), a["sha1"].as_str()) else { continue };
+            // пустая ссылка — файл лежит внутри самого установщика
+            if !url.starts_with("https://") {
+                continue;
+            }
+            let Some(rel) = crate::modpack::safe_rel(path) else { continue };
+            let dest = libs_dir.join(&rel);
+            if seen.insert(rel) && !dest.exists() {
+                jobs.push(DownloadJob { urls: vec![url.to_string()], dest, sha1: Some(sha1.to_string()), size: a["size"].as_u64().unwrap_or(0) });
+            }
+        }
+    }
+    jobs
+}
+
+/// Заранее скачивает библиотеки установщика. Чего не вышло — установщик попробует сам.
+pub(crate) async fn prefetch_libraries(c: &reqwest::Client, installer: &Path, libs_dir: &Path, loader: Loader, progress: &SharedProgress) {
+    let jobs = installer_libraries(installer, libs_dir);
+    if !jobs.is_empty() {
+        progress.set_label(&crate::tf!("Скачивание библиотек {}", loader.label()));
+        let _ = http::download_all_soft(c, jobs, 16, progress).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn install(
     paths: &Paths,
@@ -131,6 +170,7 @@ pub async fn install(
     if !profiles.exists() {
         std::fs::write(&profiles, r#"{"profiles":{},"settings":{},"version":3}"#)?;
     }
+    prefetch_libraries(c, &installer, &paths.libraries_dir(), loader, progress).await;
     progress.set_label(&crate::tf!("Установка {} (может занять несколько минут)", loader.label()));
     let mut cmd = tokio::process::Command::new(java);
     cmd.arg("-jar")
@@ -214,6 +254,32 @@ mod tests {
         let neo = vec!["21.0.5".to_string(), "21.1.10".to_string(), "21.1.172".to_string(), "20.4.9".to_string()];
         assert_eq!(filter_versions(Loader::NeoForge, "1.21.1", neo), vec!["21.1.172", "21.1.10"]);
         assert_eq!(neoforge_prefix("1.21"), "21.0.");
+    }
+
+    #[test]
+    fn installer_libraries_are_listed_once_and_stay_inside_the_folder() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-installer-libs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("libs/have")).unwrap();
+        std::fs::write(dir.join("libs/have/x.jar"), b"x").unwrap();
+        let installer = dir.join("installer.jar");
+        {
+            let lib = |path: &str, url: &str| format!(r#"{{"name":"n","downloads":{{"artifact":{{"path":"{path}","url":"{url}","sha1":"ab","size":3}}}}}}"#);
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&installer).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("install_profile.json", opts).unwrap();
+            let a = [lib("a/a.jar", "https://maven.example/a.jar"), lib("embedded.jar", ""), lib("../evil.jar", "https://maven.example/e"), lib("have/x.jar", "https://maven.example/x")];
+            z.write_all(format!(r#"{{"libraries":[{}]}}"#, a.join(",")).as_bytes()).unwrap();
+            z.start_file("version.json", opts).unwrap();
+            let b = [lib("a/a.jar", "https://maven.example/a.jar"), lib("b/b.jar", "https://maven.example/b.jar")];
+            z.write_all(format!(r#"{{"libraries":[{}]}}"#, b.join(",")).as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+        let jobs = installer_libraries(&installer, &dir.join("libs"));
+        let names: Vec<_> = jobs.iter().map(|j| j.dest.strip_prefix(dir.join("libs")).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(names, ["a/a.jar", "b/b.jar"]);
+        assert_eq!(jobs[0].size, 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

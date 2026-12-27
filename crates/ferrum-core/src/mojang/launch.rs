@@ -66,6 +66,8 @@ pub struct LaunchOptions<'a> {
     pub jvm_args: &'a str,
     pub resolution: Option<(u32, u32)>,
     pub fullscreen: bool,
+    /// Сразу после запуска зайти на этот сервер (адрес и порт) — «играть с другом».
+    pub server: Option<(&'a str, u16)>,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +114,8 @@ pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
 
     let mut features = HashMap::new();
     features.insert("has_custom_resolution".to_string(), o.resolution.is_some());
+    // 1.20+: вход на сервер при запуске описан в самой версии под этим признаком
+    features.insert("is_quick_play_multiplayer".to_string(), o.server.is_some());
     let env = RuleEnv::current(features);
 
     let assets_root = o.paths.assets_dir();
@@ -141,6 +145,9 @@ pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
     vars.insert("library_directory", o.paths.libraries_dir().to_string_lossy().to_string());
     vars.insert("resolution_width", w.to_string());
     vars.insert("resolution_height", h.to_string());
+    if let Some((host, port)) = o.server {
+        vars.insert("quickPlayMultiplayer", format!("{host}:{port}"));
+    }
 
     let mut args: Vec<String> = vec![
         format!("-Xmx{}M", o.memory_mb),
@@ -184,6 +191,12 @@ pub fn build_command(o: &LaunchOptions) -> Result<LaunchCommand> {
     if o.fullscreen {
         game.push("--fullscreen".into());
     }
+    if let Some((host, port)) = o.server {
+        if !game.iter().any(|a| a == "--quickPlayMultiplayer") {
+            // до 1.20 игра понимает только эти два аргумента
+            game.extend(["--server".into(), host.to_string(), "--port".into(), port.to_string()]);
+        }
+    }
     args.extend(game);
 
     Ok(LaunchCommand { program: o.java.to_path_buf(), args, cwd: o.game_dir.to_path_buf() })
@@ -225,6 +238,50 @@ mod tests {
     fn offline_uuid_matches_java() {
         // известное значение для "Notch" в офлайн-режиме
         assert_eq!(offline_uuid("Notch"), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+    }
+
+    #[test]
+    fn joins_server_on_start_old_and_new_versions() {
+        let paths = Paths { root: std::env::temp_dir().join("ferrum-launch-test") };
+        let account = Account::offline("Me");
+        let command = |json: &str, server: Option<(&str, u16)>| {
+            let resolved = ResolvedVersion {
+                id: "v".into(),
+                base_id: "v".into(),
+                json: serde_json::from_str(json).unwrap(),
+                client_jar: "c.jar".into(),
+                classpath: vec![],
+                natives_dir: "n".into(),
+                assets_index_id: "1".into(),
+                virtual_assets_dir: None,
+                log_config: None,
+                required_java: 17,
+            };
+            let o = LaunchOptions {
+                paths: &paths,
+                resolved: &resolved,
+                java: Path::new("java"),
+                game_dir: Path::new("g"),
+                account: &account,
+                memory_mb: 1024,
+                jvm_args: "",
+                resolution: None,
+                fullscreen: false,
+                server,
+            };
+            build_command(&o).unwrap().args.join(" ")
+        };
+        let new = r#"{"id":"1.20.1","type":"release","mainClass":"M","libraries":[],"arguments":{"jvm":[],"game":["--username","${auth_player_name}",
+            {"rules":[{"action":"allow","features":{"is_quick_play_multiplayer":true}}],"value":["--quickPlayMultiplayer","${quickPlayMultiplayer}"]}]}}"#;
+        let old = r#"{"id":"1.12.2","type":"release","mainClass":"M","libraries":[],"minecraftArguments":"--username ${auth_player_name}"}"#;
+
+        let a = command(new, Some(("127.0.0.1", 4321)));
+        assert!(a.ends_with("M --username Me --quickPlayMultiplayer 127.0.0.1:4321"), "{a}");
+        let a = command(old, Some(("127.0.0.1", 4321)));
+        assert!(a.ends_with("M --username Me --server 127.0.0.1 --port 4321"), "{a}");
+        // обычный запуск не меняется
+        assert!(command(new, None).ends_with("M --username Me"));
+        assert!(command(old, None).ends_with("M --username Me"));
     }
 
     #[test]

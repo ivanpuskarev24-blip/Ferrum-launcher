@@ -258,62 +258,7 @@ impl App {
             self.status = tr("Игра уже запущена");
             return;
         }
-        self.begin(tr("Запуск игры"));
-        let (core, p, n) = (self.core.clone(), self.progress.clone(), self.notifier());
-        self.rt.spawn(async move {
-            if core.config.auto_backup {
-                p.set_label(&tr("Резервная копия миров"));
-                let dest = ferrum_core::backup::backups_dir(&core.paths, &format!("inst-{}", inst.id));
-                let sources = ferrum_core::backup::instance_sources(&core.paths, &inst.id);
-                let keep = core.config.backup_keep.max(1) as usize;
-                let _ = tokio::task::spawn_blocking(move || ferrum_core::backup::auto_backup(&dest, &sources, keep)).await;
-            }
-            let (account, notice) = core.launch_account().await;
-            match core.launch(&inst, &account, &p).await {
-                Ok((mut proc, cmd)) => {
-                    // токен Ely.by скрывается в показываемой командной строке
-                    n.send(Msg::GameStarted { id: inst.id.clone(), cmdline: cmd.display_redacted(&account.access_token) });
-                    let warns = {
-                        let (c, i) = (core.clone(), inst.clone());
-                        tokio::task::spawn_blocking(move || c.preflight(&i)).await.unwrap_or_default()
-                    };
-                    for w in warns {
-                        n.send(Msg::GameLine(format!("[Ferrum] ⚠ {w}")));
-                    }
-                    if let Some(nt) = notice {
-                        n.send(Msg::GameLine(format!("[Ferrum] {nt}")));
-                    }
-                    let code;
-                    let mut cleaner = ferrum_core::logclean::LogCleaner::default();
-                    loop {
-                        tokio::select! {
-                            l = proc.lines.recv() => match l {
-                                Some(l) => {
-                                    if let Some(l) = cleaner.feed(&l) {
-                                        n.send(Msg::GameLine(l));
-                                    }
-                                }
-                                None => {
-                                    code = proc.child.wait().await.ok().and_then(|s| s.code());
-                                    break;
-                                }
-                            },
-                            s = proc.child.wait() => {
-                                code = s.ok().and_then(|s| s.code());
-                                while let Ok(l) = proc.lines.try_recv() {
-                                    if let Some(l) = cleaner.feed(&l) {
-                                        n.send(Msg::GameLine(l));
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    n.send(Msg::GameExited { id: inst.id.clone(), code });
-                }
-                Err(e) => n.send(Msg::TaskFinished(Err(format!("{e:#}")))),
-            }
-        });
+        self.start_game(inst);
     }
 
     fn disable_client_mods(&mut self, inst: ferrum_core::instance::Instance) {

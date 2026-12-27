@@ -4,6 +4,7 @@
 
 mod app;
 mod doctor;
+mod game_run;
 mod i18n;
 mod i18n_en;
 mod richtext_ui;

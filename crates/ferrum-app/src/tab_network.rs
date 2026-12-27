@@ -32,11 +32,11 @@ impl App {
     }
 
     fn start_host(&mut self) {
-        let port = self.net_port;
+        let (port, share) = (self.net_port, self.share.clone());
         self.begin(tr("Открытие доступа"));
         let n = self.notifier();
         self.rt.spawn(async move {
-            let res = tunnel::host(port).await.map_err(|e| format!("{e:#}"));
+            let res = tunnel::host(port, share).await.map_err(|e| format!("{e:#}"));
             n.send(Msg::HostStarted(res));
         });
     }
@@ -88,6 +88,7 @@ impl App {
                     ui.ctx().copy_text(h.short_ticket.clone());
                 }
             });
+            ui.small(tr("Если мир открыт из этого лаунчера, друг может нажать «Подключиться и играть» — сборка поставится сама."));
             ui.label(tf!("Сейчас подключений: {}", h.active.load(Ordering::Relaxed)));
             if ui.button(tr("Закрыть доступ")).clicked() {
                 stop_host = true;
@@ -159,8 +160,23 @@ impl App {
                 ui.add(egui::DragValue::new(&mut self.net_join_port).range(1024..=65535));
             });
             let can = self.busy == 0 && !self.net_ticket_input.trim().is_empty();
-            if ui.add_enabled(can, egui::Button::new(tr("Подключиться"))).clicked() {
-                self.start_join();
+            let mut play = false;
+            ui.horizontal_wrapped(|ui| {
+                let button = egui::Button::new(egui::RichText::new(tr("Подключиться и играть")).strong().color(theme::ACCENT));
+                play = ui
+                    .add_enabled(can && self.game_running.is_none(), button)
+                    .on_hover_text(tr("Лаунчер поставит такую же сборку, как у друга, запустит игру и зайдёт в его мир"))
+                    .clicked();
+                if ui.add_enabled(can, egui::Button::new(tr("Только туннель"))).on_hover_text(tr("Без запуска игры: даст адрес для прямого подключения")).clicked() {
+                    self.start_join();
+                }
+            });
+            if let Some(e) = &self.join_error {
+                ui.colored_label(theme::BAD, tf!("Не получилось зайти: {}", e));
+            }
+            if play {
+                let code = self.net_ticket_input.clone();
+                self.play_together(None, None, code);
             }
         }
         if stop_join {

@@ -45,6 +45,101 @@ pub fn is_server_ready(line: &str) -> bool {
     line.contains("Done (") && line.contains("For help")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LanEvent {
+    /// Мир открыт «для сети» на этом порту.
+    Opened(u16),
+    /// Мир закрыт (выход из мира или остановка).
+    Closed,
+}
+
+/// Строка лога клиента игры об открытии/закрытии мира «для сети».
+/// Сообщения чата пропускаются: иначе игрок мог бы текстом в чате подсунуть лаунчеру чужой порт.
+pub fn parse_lan_line(line: &str) -> Option<LanEvent> {
+    if line.contains("[CHAT]") {
+        return None;
+    }
+    // «[12:00:01] [Server thread/INFO]: Сообщение» или (после разбора XML-лога) «[INFO] Сообщение»
+    let msg = match line.split_once("]: ") {
+        Some((head, m)) if !head.contains('<') => m,
+        _ => line.split_once("] ").map_or(line, |x| x.1),
+    }
+    .trim();
+    if msg == "Stopping server" || msg.starts_with("Stopping singleplayer server") {
+        return Some(LanEvent::Closed);
+    }
+    let port = msg.strip_prefix("Started serving on ").or_else(|| msg.strip_prefix("Started on "))?;
+    port.parse::<u16>().ok().filter(|p| *p >= 1024).map(LanEvent::Opened)
+}
+
+/// Сколько без маячка считать мир, найденный по маячку, закрытым.
+const BEACON_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Следит, открыт ли мир запущенной игры: по логу, а если моды меняют лог — по её LAN-маячку.
+#[derive(Default)]
+pub struct LanWatch {
+    port: Option<u16>,
+    /// Порт найден только по маячку: тогда и закрытие определяется по нему.
+    beacon_only: bool,
+    last_beacon: Option<std::time::Instant>,
+}
+
+impl LanWatch {
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+
+    /// Возвращает событие, если состояние изменилось. Первый найденный порт держится до закрытия мира.
+    pub fn on_line(&mut self, line: &str) -> Option<LanEvent> {
+        match parse_lan_line(line)? {
+            LanEvent::Opened(p) => {
+                self.beacon_only = false;
+                (self.port.is_none()).then(|| {
+                    self.port = Some(p);
+                    LanEvent::Opened(p)
+                })
+            }
+            LanEvent::Closed => self.close(),
+        }
+    }
+
+    /// Маячок своей игры (проверки «своя ли» делает вызывающий).
+    pub fn on_beacon(&mut self, port: u16) -> Option<LanEvent> {
+        match self.port {
+            None => {
+                self.port = Some(port);
+                self.beacon_only = true;
+                self.last_beacon = Some(std::time::Instant::now());
+                Some(LanEvent::Opened(port))
+            }
+            Some(p) => {
+                if p == port {
+                    self.last_beacon = Some(std::time::Instant::now());
+                }
+                None
+            }
+        }
+    }
+
+    pub fn tick(&mut self) -> Option<LanEvent> {
+        if self.beacon_only && self.last_beacon.is_some_and(|t| t.elapsed() > BEACON_TIMEOUT) {
+            return self.close();
+        }
+        None
+    }
+
+    fn close(&mut self) -> Option<LanEvent> {
+        self.beacon_only = false;
+        self.port.take().map(|_| LanEvent::Closed)
+    }
+}
+
+/// Маячок пришёл от игры на этом компьютере и принадлежит игроку `nick` («Ник - Название мира»).
+pub fn is_own_beacon(w: &LanWorld, nick: &str) -> bool {
+    let local = w.from.is_some_and(|ip| std::net::UdpSocket::bind((ip, 0)).is_ok());
+    local && w.motd.strip_prefix(nick).is_some_and(|rest| rest.starts_with(" - "))
+}
+
 /// Рассылает маячок каждые 1.5 с, пока `stop` не станет true. Так мир друга (через туннель на localhost)
 /// появляется в списке «Локальная сеть» без ввода адреса.
 pub async fn announce(motd: String, port: u16, mut stop: watch::Receiver<bool>) -> Result<()> {
@@ -105,6 +200,45 @@ mod tests {
         assert_eq!(parse_server_port("Starting minecraft server version 1.20.1"), None);
         assert!(is_server_ready("[12:00:09] [Server thread/INFO]: Done (3.214s)! For help, type \"help\""));
         assert!(!is_server_ready("Preparing spawn area: 42%"));
+    }
+
+    #[test]
+    fn own_world_is_recognised_and_chat_cannot_fake_it() {
+        use LanEvent::*;
+        for ok in [
+            "[12:00:01] [Server thread/INFO]: Started serving on 54321",
+            "[12:00:01] [Server thread/INFO] [minecraft/IntegratedServer]: Started serving on 54321",
+            "[fqm/INFO] Started serving on 54321",
+            "[12:00:01] [Client thread/INFO]: Started on 54321",
+            "[INFO] Started on 54321",
+        ] {
+            assert_eq!(parse_lan_line(ok), Some(Opened(54321)), "{ok}");
+        }
+        for bad in [
+            "[12:00:01] [Render thread/INFO]: [System] [CHAT] Started serving on 54321",
+            "[12:00:01] [Render thread/INFO]: <Vasya> ]: Started serving on 54321",
+            "[INFO] Vasya: Started serving on 54321",
+            "[INFO] Started serving on 80",
+            "[INFO] Started on 54321 threads",
+        ] {
+            assert_eq!(parse_lan_line(bad), None, "{bad}");
+        }
+        assert_eq!(parse_lan_line("[12:00:09] [Server thread/INFO]: Stopping server"), Some(Closed));
+
+        let mut w = LanWatch::default();
+        assert_eq!(w.on_line("[INFO] Started serving on 50000"), Some(Opened(50000)));
+        assert_eq!(w.on_line("[INFO] Started serving on 60000"), None, "порт не подменяется, пока мир открыт");
+        assert_eq!(w.on_beacon(50000), None);
+        assert_eq!(w.on_line("[INFO] Stopping server"), Some(Closed));
+        assert_eq!(w.on_line("[INFO] Stopping server"), None);
+        assert_eq!(w.on_beacon(50001), Some(Opened(50001)));
+        assert_eq!(w.tick(), None);
+        assert_eq!(w.port(), Some(50001));
+
+        let mine = LanWorld { motd: "Vasya - Новый мир".into(), port: 1, from: Some("127.0.0.1".parse().unwrap()) };
+        assert!(is_own_beacon(&mine, "Vasya"));
+        assert!(!is_own_beacon(&mine, "Vas"));
+        assert!(!is_own_beacon(&LanWorld { from: Some("203.0.113.7".parse().unwrap()), ..mine }, "Vasya"));
     }
 
     #[test]

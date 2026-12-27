@@ -2,5 +2,6 @@
 mod a;
 mod b;
 mod c;
+mod d;
 
-pub const CORE_DICTS: &[&[(&str, &str)]] = &[a::EN, b::EN, c::EN];
+pub const CORE_DICTS: &[&[(&str, &str)]] = &[a::EN, b::EN, c::EN, d::EN];

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const BUILTIN_REPO: &str = match option_env!("FERRUM_PACKS_REPO") { Some(v) => v, None => "" };
 const BUILTIN_TOKEN: &str = match option_env!("FERRUM_PACKS_TOKEN") { Some(v) => v, None => "" };
@@ -49,6 +49,9 @@ pub struct PackMeta {
     /// Номера файлов-частей (большая сборка режется на куски по ~45 МБ: так загрузка на GitHub надёжнее).
     #[serde(default, skip_serializing)]
     pub parts: Vec<u64>,
+    /// Размеры частей в том же порядке (нужны, чтобы не качать готовую часть заново).
+    #[serde(default, skip_serializing)]
+    pub part_sizes: Vec<u64>,
 }
 
 /// Размер одной части при загрузке на GitHub.
@@ -270,6 +273,7 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
         assets.sort();
         m.size = assets.iter().map(|a| a.2).sum();
         m.parts = assets.iter().map(|a| a.1).collect();
+        m.part_sizes = assets.iter().map(|a| a.2).collect();
         m.asset_id = m.parts.first().copied().unwrap_or(0);
         if !m.parts.is_empty() {
             out.push(m);
@@ -279,38 +283,102 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
     Ok(out)
 }
 
+/// Сколько частей сборки качается одновременно (каждая — ещё и в несколько соединений).
+const PARALLEL_PARTS: usize = 2;
+
+/// Одна часть сборки: готовая не качается заново, недокачанная повторяется несколько раз.
+async fn fetch_part(c: reqwest::Client, url: String, dest: PathBuf, size: u64, p: SharedProgress) -> Result<()> {
+    let got = |dest: &Path| std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
+    if size > 0 && got(&dest) == size {
+        p.add_done(size);
+        return Ok(());
+    }
+    let mut last = anyhow!("{}", tr("загрузка не удалась"));
+    for attempt in 0..4u64 {
+        tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
+        let counted = crate::progress::Progress::child(Some(&p));
+        let mut rq = c
+            .get(&url)
+            .header("Accept", "application/octet-stream")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .timeout(std::time::Duration::from_secs(3600));
+        if !BUILTIN_TOKEN.trim().is_empty() {
+            rq = rq.header("Authorization", format!("Bearer {}", BUILTIN_TOKEN.trim()));
+        }
+        match rq.send().await {
+            Ok(resp) if resp.status().is_success() => match crate::http::save_response(&c, resp, &dest, None, Some(&counted)).await {
+                Ok(()) if size == 0 || got(&dest) == size => return Ok(()),
+                Ok(()) => last = anyhow!("{}", tf!("часть файла получена не полностью: {}", url)),
+                Err(e) => last = e,
+            },
+            Ok(resp) => {
+                let st = resp.status();
+                last = anyhow!("{}", tf!("не удалось скачать сборку: {}", st));
+                // нет доступа или нет файла — повторять незачем
+                if st.is_client_error() && !matches!(st.as_u16(), 408 | 429) {
+                    return Err(last);
+                }
+            }
+            Err(e) => last = e.into(),
+        }
+        counted.rollback();
+        let _ = std::fs::remove_file(&dest);
+    }
+    Err(last)
+}
+
 /// Скачивает и расшифровывает сборку из каталога; возвращает путь к zip и описание внутри него.
-async fn fetch_pack(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<(std::path::PathBuf, PackMeta)> {
+async fn fetch_pack(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result<(PathBuf, PackMeta)> {
     let tmp = core.paths.cache_dir().join("packs");
-    std::fs::create_dir_all(&tmp)?;
-    let (enc, zip_path) = (tmp.join(format!("{}.fpack", meta.id)), tmp.join(format!("{}.zip", meta.id)));
+    let part_dir = tmp.join(slug(&meta.id));
+    std::fs::create_dir_all(&part_dir)?;
+    let (enc, zip_path) = (tmp.join(format!("{}.fpack", slug(&meta.id))), tmp.join(format!("{}.zip", slug(&meta.id))));
     p.reset(&tf!("Скачивание сборки «{}»", meta.name));
     p.add_total(meta.size);
-    let parts = if meta.parts.is_empty() { vec![meta.asset_id] } else { meta.parts.clone() };
-    {
-        let mut f = tokio::fs::File::create(&enc).await?;
-        use tokio::io::AsyncWriteExt;
-        for aid in parts {
-            let url = format!("https://api.github.com/repos/{}/releases/assets/{}", BUILTIN_REPO.trim(), aid);
-            let mut resp = req(&core.http, reqwest::Method::GET, &url, BUILTIN_TOKEN)
-                .header("Accept", "application/octet-stream")
-                .timeout(std::time::Duration::from_secs(3600))
-                .send()
-                .await?;
-            if !resp.status().is_success() {
-                bail!("{}", tf!("не удалось скачать сборку: {}", resp.status()));
-            }
-            while let Some(chunk) = resp.chunk().await? {
-                p.add_done(chunk.len() as u64);
-                f.write_all(&chunk).await?;
-            }
+    let ids = if meta.parts.is_empty() { vec![meta.asset_id] } else { meta.parts.clone() };
+    let files: Vec<PathBuf> = ids.iter().map(|id| part_dir.join(format!("{id}.bin"))).collect();
+    // остатки прошлых версий этой сборки больше не нужны
+    for e in std::fs::read_dir(&part_dir)?.flatten() {
+        if !files.contains(&e.path()) {
+            let _ = std::fs::remove_file(e.path());
         }
-        f.flush().await?;
+    }
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(PARALLEL_PARTS));
+    let mut set = tokio::task::JoinSet::new();
+    for (i, id) in ids.iter().enumerate() {
+        let url = format!("https://api.github.com/repos/{}/releases/assets/{}", BUILTIN_REPO.trim(), id);
+        let size = meta.part_sizes.get(i).copied().unwrap_or(0);
+        let (c, dest, p, sem) = (core.http.clone(), files[i].clone(), p.clone(), sem.clone());
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await?;
+            fetch_part(c, url, dest, size, p).await
+        });
+    }
+    // остальные части докачиваются, даже если одна не удалась: при повторе они уже будут на диске
+    let mut failed = None;
+    while let Some(r) = set.join_next().await {
+        if let Err(e) = r.map_err(anyhow::Error::from).and_then(|x| x) {
+            failed.get_or_insert(e);
+        }
+    }
+    if let Some(e) = failed {
+        return Err(e.context(tr("сборка скачана не полностью — повторите, готовые части заново не качаются")));
     }
     p.set_label(&tr("Распаковка сборки"));
-    let (e2, z2) = (enc.clone(), zip_path.clone());
-    tokio::task::spawn_blocking(move || decrypt_file(&e2, &z2, &key())).await??;
+    let (e2, z2, parts) = (enc.clone(), zip_path.clone(), files.clone());
+    let unpacked = tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut out = std::fs::File::create(&e2)?;
+        for part in &parts {
+            std::io::copy(&mut std::fs::File::open(part)?, &mut out)?;
+        }
+        drop(out);
+        decrypt_file(&e2, &z2, &key())
+    })
+    .await?;
     let _ = std::fs::remove_file(&enc);
+    // при ошибке расшифровки части тоже выбрасываем: в следующий раз скачаются заново
+    let _ = std::fs::remove_dir_all(&part_dir);
+    unpacked?;
     let z3 = zip_path.clone();
     let inner = tokio::task::spawn_blocking(move || read_meta(&z3)).await??;
     Ok((zip_path, inner))
@@ -426,6 +494,7 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         size: 0,
         asset_id: 0,
         parts: Vec::new(),
+        part_sizes: Vec::new(),
     };
     let tmp = core.paths.cache_dir().join("packs");
     std::fs::create_dir_all(&tmp)?;
@@ -558,7 +627,7 @@ mod tests {
         std::fs::write(gd.join("mods/a.jar"), b"jar").unwrap();
         std::fs::write(gd.join("mods/b.jar.disabled"), b"x").unwrap();
         std::fs::write(gd.join("saves/w/level.dat"), b"x").unwrap();
-        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0, parts: vec![] };
+        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0, parts: vec![], part_sizes: vec![] };
         let zip_path = base.join("p.zip");
         assert_eq!(export_instance(&paths, &inst, &meta, &zip_path).unwrap(), 1);
         assert_eq!(read_meta(&zip_path).unwrap().mc_version, "1.20.1");

@@ -91,6 +91,7 @@ mod tests {
             mod_overrides: Default::default(),
             pack_id: None,
             pack_updated: 0,
+            join_host: None,
         };
         let mods = instance::mods_dir(&paths, &inst.id);
         std::fs::create_dir_all(&mods).unwrap();

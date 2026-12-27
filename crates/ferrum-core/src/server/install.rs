@@ -181,6 +181,7 @@ pub async fn install_server(
                 // старые установщики качают ванильный сервер с мёртвого адреса — кладём jar заранее
                 vanilla_server_jar(paths, c, manifest, mc, &dir.join(format!("minecraft_server.{mc}.jar")), progress).await?;
             }
+            forge::prefetch_libraries(c, &installer, &dir.join("libraries"), loader, progress).await;
             progress.set_label(&tr("Установка сервера (может занять несколько минут)"));
             let mut cmd = tokio::process::Command::new(java);
             cmd.arg("-jar").arg(&installer).arg("--installServer").current_dir(&dir).stdin(std::process::Stdio::null());

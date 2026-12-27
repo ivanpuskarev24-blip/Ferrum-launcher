@@ -2,6 +2,7 @@
 //!
 //! Хост: `host(порт)` → «код подключения» (публичный ключ). Друг: `join(код, порт)` → локальный порт на
 //! 127.0.0.1, к которому подключается игра. Драйверы и права администратора не нужны.
+use super::share::{self, ShareSlot, JOIN_ALPN};
 use crate::i18n::tr;
 use crate::tf;
 use anyhow::{anyhow, bail, Context, Result};
@@ -156,9 +157,12 @@ where
     t2.abort();
 }
 
-async fn serve(conn: iroh::endpoint::Connection, local_port: u16, active: Arc<AtomicUsize>) {
+/// Пробрасывает игровые соединения друга на локальный порт; порт спрашивается для каждого соединения заново
+/// (мир могли переоткрыть на другом).
+async fn serve<P: Fn() -> Option<u16>>(conn: iroh::endpoint::Connection, port: P, active: Arc<AtomicUsize>) {
     loop {
         let Ok((send, recv)) = conn.accept_bi().await else { break };
+        let Some(local_port) = port() else { continue };
         let act = active.clone();
         tokio::spawn(async move {
             // мир может слушать только IPv6 — пробуем оба адреса
@@ -177,7 +181,16 @@ async fn serve(conn: iroh::endpoint::Connection, local_port: u16, active: Arc<At
     }
 }
 
+/// Туннель для друга из списка: ведёт в то, что открыто прямо сейчас.
+pub(crate) async fn serve_shared(conn: iroh::endpoint::Connection, slot: ShareSlot) {
+    serve(conn, move || slot.current().map(|s| s.port), Arc::default()).await;
+}
+
 pub async fn host_with(ep: Endpoint, local_port: u16) -> Result<TunnelHost> {
+    host_endpoint(ep, local_port, ShareSlot::default()).await
+}
+
+async fn host_endpoint(ep: Endpoint, local_port: u16, slot: ShareSlot) -> Result<TunnelHost> {
     let active = Arc::new(AtomicUsize::new(0));
     let (stop_tx, mut stop_rx) = watch::channel(false);
     let short_ticket = ep.id().to_string();
@@ -189,10 +202,14 @@ pub async fn host_with(ep: Endpoint, local_port: u16) -> Result<TunnelHost> {
             tokio::select! {
                 inc = ep2.accept() => {
                     let Some(inc) = inc else { break };
-                    let act = act2.clone();
+                    let (act, slot) = (act2.clone(), slot.clone());
                     tokio::spawn(async move {
-                        if let Ok(conn) = inc.await {
-                            serve(conn, local_port, act).await;
+                        let Ok(conn) = inc.await else { return };
+                        if conn.alpn() == JOIN_ALPN {
+                            // сборку отдаём, только если открытый мир — тот самый порт, что и в туннеле
+                            share::serve(conn, move || slot.for_port(local_port)).await;
+                        } else {
+                            serve(conn, move || Some(local_port), act).await;
                         }
                     });
                 }
@@ -205,18 +222,29 @@ pub async fn host_with(ep: Endpoint, local_port: u16) -> Result<TunnelHost> {
 }
 
 /// Открывает доступ к локальному порту (сервер или открытый «для сети» мир) для друга по коду.
-pub async fn host(local_port: u16) -> Result<TunnelHost> {
+/// Если про этот порт известна сборка (`slot`), друг сможет поставить её и зайти в один клик.
+pub async fn host(local_port: u16, slot: ShareSlot) -> Result<TunnelHost> {
     let ep = Endpoint::builder(presets::N0)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(vec![ALPN.to_vec(), JOIN_ALPN.to_vec()])
         .bind()
         .await
         .map_err(|e| anyhow!("{}", tf!("не удалось запустить P2P-узел: {}", e)))?;
     // дать узлу связаться с relay и опубликовать адрес — иначе друг не сможет найти хоста по коду
     let _ = tokio::time::timeout(Duration::from_secs(8), ep.online()).await;
-    host_with(ep, local_port).await
+    host_endpoint(ep, local_port, slot).await
 }
 
+/// Туннель со своим узлом: узел закрывается вместе с туннелем.
 pub async fn join_with(ep: Endpoint, addr: impl Into<EndpointAddr>, listen_port: u16) -> Result<TunnelJoin> {
+    join_endpoint(ep, addr, listen_port, true).await
+}
+
+/// Туннель через общий узел лаунчера (друзья): сам узел остаётся работать.
+pub async fn join_shared(ep: Endpoint, addr: impl Into<EndpointAddr>, listen_port: u16) -> Result<TunnelJoin> {
+    join_endpoint(ep, addr, listen_port, false).await
+}
+
+async fn join_endpoint(ep: Endpoint, addr: impl Into<EndpointAddr>, listen_port: u16, own: bool) -> Result<TunnelJoin> {
     let addr: EndpointAddr = addr.into();
     let mut conn = connect_retry(&ep, &addr, 3).await?;
     // выбранный порт занят — берём любой свободный, адрес всё равно показывается на экране
@@ -279,18 +307,21 @@ pub async fn join_with(ep: Endpoint, addr: impl Into<EndpointAddr>, listen_port:
         }
         al.store(false, Ordering::Relaxed);
         conn.close(0u32.into(), b"bye");
-        ep.close().await;
+        if own {
+            ep.close().await;
+        }
     });
     Ok(TunnelJoin { local_addr, alive, active, reconnects, path, rtt_ms, stop: stop_tx })
 }
 
 /// Подключается к хосту по коду и поднимает локальный порт для игры.
 pub async fn join(ticket: &str, listen_port: u16) -> Result<TunnelJoin> {
-    let id: EndpointId = ticket.trim().parse().map_err(|_| anyhow!("некорректный код подключения"))?;
+    // длинный код (с адресами) и короткий (только ключ) — оба
+    let addr = parse_ticket(ticket)?;
     let ep = Endpoint::bind(presets::N0)
         .await
         .map_err(|e| anyhow!("{}", tf!("не удалось запустить P2P-узел: {}", e)))?;
-    join_with(ep, id, listen_port).await
+    join_with(ep, addr, listen_port).await
 }
 
 #[cfg(test)]

@@ -40,6 +40,9 @@ pub struct Instance {
     pub pack_id: Option<String>,
     #[serde(default)]
     pub pack_updated: u64,
+    /// Сборка заведена для игры с другом: его ключ. Моды и настройки в ней подгоняются под его мир.
+    #[serde(default)]
+    pub join_host: Option<String>,
 }
 
 pub fn instance_dir(paths: &Paths, id: &str) -> PathBuf {
@@ -177,6 +180,7 @@ pub fn create(
         mod_overrides: HashMap::new(),
         pack_id: None,
         pack_updated: 0,
+        join_host: None,
     };
     std::fs::create_dir_all(mods_dir(paths, &id))?;
     save(paths, &inst)?;
