@@ -1594,8 +1594,11 @@ impl eframe::App for App {
                 self.load_packs();
             }
         }
+        let rect = ui.max_rect();
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        let custom_background = self.background_texture.is_some()
+            || !self.core.config.background_color.trim().is_empty();
         if let Some(texture) = &self.background_texture {
-            let rect = ui.max_rect();
             let size = texture.size_vec2();
             let target_aspect = rect.width() / rect.height().max(1.0);
             let source_aspect = size.x / size.y.max(1.0);
@@ -1606,15 +1609,23 @@ impl eframe::App for App {
                 let h = source_aspect / target_aspect.max(0.01);
                 egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) * 0.5), egui::pos2(1.0, (1.0 + h) * 0.5))
             };
-            let painter = ui.ctx().layer_painter(egui::LayerId::background());
             painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
-            let veil = if self.core.config.theme_mode == "light" { egui::Color32::from_white_alpha(145) } else { egui::Color32::from_black_alpha(105) };
+        } else if let Some(color) = crate::theme::parse_color(&self.core.config.background_color) {
+            painter.rect_filled(rect, 0.0, color);
+        }
+        if custom_background {
+            let veil = if self.core.config.theme_mode == "light" {
+                egui::Color32::from_white_alpha(145)
+            } else {
+                egui::Color32::from_black_alpha(105)
+            };
             painter.rect_filled(rect, 0.0, veil);
         }
+
         let mut nav = egui::Panel::left("nav").exact_size(150.0);
         let mut status = egui::Panel::bottom("status");
         let mut central = egui::CentralPanel::default();
-        if self.background_texture.is_some() {
+        if custom_background {
             nav = nav.frame(egui::Frame::NONE);
             status = status.frame(egui::Frame::NONE);
             central = central.frame(egui::Frame::NONE);
