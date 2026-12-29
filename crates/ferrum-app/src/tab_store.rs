@@ -599,60 +599,67 @@ impl App {
             self.ui_store_detail(ui);
             return;
         }
-        ui.horizontal(|ui| {
-            if !self.target_is_server() {
-                for k in ProjectKind::ALL {
-                    if ui.selectable_value(&mut self.store_kind, k, tr(k.label())).clicked() {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if !self.target_is_server() {
+                    for k in ProjectKind::ALL {
+                        if ui.selectable_value(&mut self.store_kind, k, tr(k.label())).clicked() {
+                            self.clear_store_results();
+                        }
+                    }
+                    ui.separator();
+                }
+                ui.label(tr("Вид:"));
+                let mut tiles = self.core.config.store_tiles;
+                ui.selectable_value(&mut tiles, false, tr("Список"));
+                ui.selectable_value(&mut tiles, true, tr("Плитки"));
+                if tiles != self.core.config.store_tiles {
+                    self.core.config.store_tiles = tiles;
+                    self.cfg_draft.store_tiles = tiles;
+                    let _ = self.core.config.save(&self.core.paths);
+                }
+            });
+        });
+        let kind = self.effective_kind();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(tr("Источник")).strong());
+                let before_src = self.store_source;
+                ui.selectable_value(&mut self.store_source, Source::Modrinth, "Modrinth");
+                ui.selectable_value(&mut self.store_source, Source::CurseForge, "CurseForge");
+                if before_src != self.store_source {
+                    self.store_cat_sel.clear(); // у источников разные категории
+                    self.clear_store_results();
+                }
+                if kind != ProjectKind::Modpack {
+                    ui.separator();
+                    ui.label(tr("Ставить в:"));
+                    let before = self.store_target.clone();
+                    egui::ComboBox::from_id_salt("store_target").selected_text(self.target_label()).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.store_target, None, tr("Без сборки — просто просмотр"));
+                        for i in &self.instances {
+                            ui.selectable_value(
+                                &mut self.store_target,
+                                Some(StoreTarget::Instance(i.id.clone())),
+                                tf!("Сборка: {} ({} {})", i.name, i.loader.label(), i.mc_version),
+                            );
+                        }
+                        for s in &self.servers {
+                            ui.selectable_value(
+                                &mut self.store_target,
+                                Some(StoreTarget::Server(s.id.clone())),
+                                tf!("Сервер: {} ({} {})", s.name, s.core.info().name, s.mc_version),
+                            );
+                        }
+                    });
+                    if before != self.store_target {
+                        self.store_browse_only = self.store_target.is_none();
                         self.clear_store_results();
                     }
                 }
-                ui.separator();
-            }
-            ui.label(tr("Вид:"));
-            let mut tiles = self.core.config.store_tiles;
-            ui.selectable_value(&mut tiles, false, tr("Список"));
-            ui.selectable_value(&mut tiles, true, tr("Плитки"));
-            if tiles != self.core.config.store_tiles {
-                self.core.config.store_tiles = tiles;
-                self.cfg_draft.store_tiles = tiles;
-                let _ = self.core.config.save(&self.core.paths);
-            }
-        });
-        let kind = self.effective_kind();
-        ui.horizontal(|ui| {
-            let before_src = self.store_source;
-            ui.selectable_value(&mut self.store_source, Source::Modrinth, "Modrinth");
-            ui.selectable_value(&mut self.store_source, Source::CurseForge, "CurseForge");
-            if before_src != self.store_source {
-                self.store_cat_sel.clear(); // у источников разные категории
-                self.clear_store_results();
-            }
-            if kind != ProjectKind::Modpack {
-                ui.separator();
-                ui.label(tr("Ставить в:"));
-                let before = self.store_target.clone();
-                egui::ComboBox::from_id_salt("store_target").selected_text(self.target_label()).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.store_target, None, tr("Без сборки — просто просмотр"));
-                    for i in &self.instances {
-                        ui.selectable_value(
-                            &mut self.store_target,
-                            Some(StoreTarget::Instance(i.id.clone())),
-                            tf!("Сборка: {} ({} {})", i.name, i.loader.label(), i.mc_version),
-                        );
-                    }
-                    for s in &self.servers {
-                        ui.selectable_value(
-                            &mut self.store_target,
-                            Some(StoreTarget::Server(s.id.clone())),
-                            tf!("Сервер: {} ({} {})", s.name, s.core.info().name, s.mc_version),
-                        );
-                    }
-                });
-                if before != self.store_target {
-                    self.store_browse_only = self.store_target.is_none();
-                    self.clear_store_results();
-                }
-            }
+            });
         });
         if kind == ProjectKind::World && self.store_source == Source::Modrinth {
             ui.small(tr("На Modrinth карты публикуются как Modpack с обязательной зависимостью Better Worlds; обычные сборки отфильтрованы."));
@@ -695,7 +702,9 @@ impl App {
             changed |= ui.checkbox(&mut self.store_filter, label).changed();
         }
         let cats = self.store_categories.get(&(self.store_source, kind)).cloned().unwrap_or_default();
-        ui.horizontal_wrapped(|ui| {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
             ui.label(tr("Сортировка:"));
             egui::ComboBox::from_id_salt("store_sort").selected_text(tr(self.store_sort.label())).show_ui(ui, |ui| {
                 for s in SortBy::ALL {
@@ -735,6 +744,7 @@ impl App {
                     changed |= ui.selectable_value(&mut self.store_cat_any, true, tr("Любая из выбранных")).changed();
                 }
             }
+            });
         });
         let loaderless = matches!(kind, ProjectKind::ResourcePack | ProjectKind::Shader | ProjectKind::World);
         if kind == ProjectKind::Modpack || ((!self.store_filter || self.store_target.is_none()) && !self.target_is_server() && (!loaderless || kind == ProjectKind::World)) {
@@ -770,16 +780,21 @@ impl App {
             self.store_search(false);
         }
         let mut go = false;
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.store_query)
-                .hint_text(tr("Поиск… — результаты обновляются при вводе")).desired_width(360.0));
-            if r.changed() {
-                self.clear_store_results();
-                self.store_auto_done = true;
-                self.store_search_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { go = true; }
-            if self.store_loading { ui.spinner(); }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("⌕").size(18.0).color(theme::accent()));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.store_query)
+                    .hint_text(tr("Поиск… — результаты обновляются при вводе"))
+                    .desired_width(ui.available_width()));
+                if r.changed() {
+                    self.clear_store_results();
+                    self.store_auto_done = true;
+                    self.store_search_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { go = true; }
+                if self.store_loading { ui.spinner(); }
+            });
         });
         if go {
             self.store_search_due = None;
