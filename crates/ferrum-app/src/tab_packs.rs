@@ -22,18 +22,24 @@ impl App {
             return;
         }
         if !self.packs_loaded && !self.packs_loading { self.load_packs(); }
-        ui.small(tr("Сборки, которые выложили авторы Ferrum. Скачиваются и ставятся прямо из лаунчера."));
         let idle = self.busy == 0;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.packs_loading, egui::Button::new(tr("Обновить список"))).clicked() { self.load_packs(); }
-            if self.packs_loading { ui.spinner(); }
-        });
-        if let Some(e) = &self.packs_error { ui.colored_label(theme::BAD, tf!("Каталог недоступен: {}", e)); }
-
-        ui.horizontal(|ui| {
-            ui.label(tr("Поиск сборок:"));
-            ui.add(egui::TextEdit::singleline(&mut self.pack_query)
-                .hint_text(tr("Название, автор или описание…")).desired_width(320.0));
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(tr("Сборки команды Ferrum"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!self.packs_loading, egui::Button::new(tr("Обновить список"))).clicked() { self.load_packs(); }
+                    if self.packs_loading { ui.spinner(); }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.pack_query)
+                    .hint_text(tr("Название, автор или описание…"))
+                    .desired_width(ui.available_width()));
+            });
+            if let Some(e) = &self.packs_error {
+                ui.colored_label(theme::BAD, tf!("Каталог недоступен: {}", e));
+            }
         });
         let query = self.pack_query.trim().to_lowercase();
         let visible: Vec<packs::PackMeta> = self.packs.iter().filter(|m| {
