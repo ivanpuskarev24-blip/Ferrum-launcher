@@ -5,7 +5,7 @@
 use super::share::{self, HostLink, Hosting, ShareSlot, JOIN_ALPN};
 use super::tunnel::{self, selected_path, PathKind};
 use crate::paths::Paths;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use iroh::endpoint::{presets, ConnectionError, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
