@@ -434,17 +434,20 @@ impl App {
 
     fn mods_table(&mut self, ui: &mut egui::Ui, inst: &ferrum_core::instance::Instance) {
         let server_only = self.mods.iter().filter(|m| m.side == Side::Client).count();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.heading(tf!("Моды ({})", self.mods.len()));
-            if ui.button(tr("Обновить")).clicked() {
-                self.mods_for = None;
-            }
+            if ui.button(tr("Обновить")).clicked() { self.mods_for = None; }
             ui.weak(tf!("клиентских (не пойдут на сервер): {}", server_only));
+            ui.add(egui::TextEdit::singleline(&mut self.mods_search).hint_text(tr("Поиск модов…")).desired_width(220.0));
         });
+        let query = self.mods_search.trim().to_lowercase();
+        let visible_mods: Vec<&ModRow> = self.mods.iter().filter(|m| query.is_empty()
+            || m.name.to_lowercase().contains(&query) || m.file_name.to_lowercase().contains(&query)).collect();
+        if !query.is_empty() && visible_mods.is_empty() { ui.weak(tr("Подходящие моды не найдены")); }
         let mut actions: Vec<ModAction> = Vec::new();
         let upd: Vec<ferrum_core::store::updates::UpdateItem> = self.updates.get(&format!("i:{}", inst.id)).map(|s| s.items.clone()).unwrap_or_default();
         egui::ScrollArea::vertical().id_salt("mods_scroll").max_height(320.0).show(ui, |ui| {
-            for m in &self.mods {
+            for m in visible_mods {
                 ui.horizontal_wrapped(|ui| {
                     let mut en = m.enabled;
                     if ui.checkbox(&mut en, "").changed() {

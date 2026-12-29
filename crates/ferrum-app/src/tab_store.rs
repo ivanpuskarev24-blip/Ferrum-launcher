@@ -772,19 +772,26 @@ impl App {
         }
         let mut go = false;
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.store_query).hint_text(tr("Поиск…")).desired_width(360.0));
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                go = true;
+            let r = ui.add(egui::TextEdit::singleline(&mut self.store_query)
+                .hint_text(tr("Поиск… — результаты обновляются при вводе")).desired_width(360.0));
+            if r.changed() {
+                self.clear_store_results();
+                self.store_auto_done = true;
+                self.store_search_due = Some(Instant::now() + Duration::from_millis(400));
             }
-            if ui.add_enabled(!self.store_loading, egui::Button::new(tr("Найти"))).clicked() {
-                go = true;
-            }
-            if self.store_loading {
-                ui.spinner();
-            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { go = true; }
+            if self.store_loading { ui.spinner(); }
         });
         if go {
+            self.store_search_due = None;
             self.store_search(false);
+        } else if let Some(due) = self.store_search_due {
+            if Instant::now() >= due && !self.store_loading {
+                self.store_search_due = None;
+                self.store_search(false);
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(80));
+            }
         }
         ui.separator();
         if let Some(e) = &self.store_error {

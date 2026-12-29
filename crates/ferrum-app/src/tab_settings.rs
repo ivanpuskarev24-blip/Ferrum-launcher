@@ -79,6 +79,8 @@ impl App {
         let mut accent = crate::theme::parse_color(&self.cfg_draft.accent_color)
             .unwrap_or(crate::theme::DEFAULT_ACCENT);
         let mut appearance_changed = false;
+        let mut background_apply = false;
+        let mut background_reset = false;
         section(ui, "appearance", tr("Внешний вид"), true, |ui| {
             ui.label(tr("Тема"));
             ui.horizontal(|ui| {
@@ -109,6 +111,18 @@ impl App {
             });
             ui.end_row();
 
+            ui.label(tr("Фоновое изображение"));
+            ui.vertical(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.background_image)
+                    .hint_text(tr("Полный путь к PNG, JPG или WebP"))
+                    .desired_width(360.0));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tr("Применить фон")).clicked() { background_apply = true; }
+                    if ui.button(tr("Сбросить фон")).clicked() { background_reset = true; background_apply = true; }
+                });
+            });
+            ui.end_row();
+
             ui.label(tr("Плотность интерфейса"));
             ui.horizontal(|ui| {
                 appearance_changed |= ui.selectable_value(&mut self.cfg_draft.ui_density, "comfortable".to_string(), tr("Обычная")).changed();
@@ -120,7 +134,15 @@ impl App {
             self.cfg_draft.accent_color = crate::theme::color_to_hex(accent);
             crate::theme::apply(ui.ctx(), &self.cfg_draft);
         }
-        ui.small(tr("Изменения оформления видны сразу. Чтобы сохранить их, нажмите кнопку «Сохранить» внизу страницы."));
+        if background_apply {
+            if background_reset { self.cfg_draft.background_image.clear(); }
+            self.background_texture = crate::app::load_background_texture(ui.ctx(), &self.cfg_draft.background_image);
+            if !self.cfg_draft.background_image.trim().is_empty() && self.background_texture.is_none() {
+                self.status = tr("Не удалось загрузить фон. Проверьте путь, формат и размер файла (до 25 МБ).").to_string();
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.small(tr("Для фона укажите путь к изображению и нажмите «Применить фон». Изменения сохраните кнопкой внизу страницы."));
 
         section(ui, "general", tr("Основное"), true, |ui| {
             ui.label("Язык интерфейса / Language");

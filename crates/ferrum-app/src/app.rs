@@ -87,6 +87,7 @@ pub enum Msg {
     TaskFinished(Result<String, String>),
     InstanceCreated(Result<Instance, String>),
     PacksListed(Result<Vec<ferrum_core::packs::PackMeta>, String>),
+    PacksMutationFinished,
     PresenceStarted(Result<std::sync::Arc<ferrum_core::net::friends::Presence>, String>),
     GameStarted { id: String, cmdline: String },
     /// «Играть вместе» не получилось.
@@ -185,6 +186,7 @@ pub struct App {
     pub tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
     pub ctx: egui::Context,
+    pub background_texture: Option<egui::TextureHandle>,
     pub core: Core,
     pub progress: SharedProgress,
     pub busy: usize,
@@ -203,6 +205,7 @@ pub struct App {
     pub new_loader_ver: Option<String>,
     pub mods: Vec<ModRow>,
     pub mods_for: Option<String>,
+    pub mods_search: String,
     pub game_running: Option<String>,
     pub chg_versions: Vec<String>,
     pub chg_for: Option<String>,
@@ -215,6 +218,7 @@ pub struct App {
     pub confirm_delete: bool,
     // магазин
     pub store_query: String,
+    pub store_search_due: Option<Instant>,
     pub store_source: Source,
     pub store_target: Option<StoreTarget>,
     /// Магазин открыт без привязки к сборке/серверу (только просмотр).
@@ -326,6 +330,8 @@ pub struct App {
     pub pack_pub_inst: Option<String>,
     pub pack_pub_name: String,
     pub pack_pub_desc: String,
+    pub pack_query: String,
+    pub pack_delete_confirm: Option<String>,
     pub store_kind: ProjectKind,
     // «Загрузить свою сборку»
     pub custom_open: bool,
@@ -443,6 +449,15 @@ pub fn open_path(p: &std::path::Path) {
     let _ = std::process::Command::new("xdg-open").arg(p).spawn();
 }
 
+pub(crate) fn load_background_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let path = std::path::Path::new(path.trim());
+    if !path.is_file() || std::fs::metadata(path).ok()?.len() > 25 * 1024 * 1024 { return None; }
+    let bytes = std::fs::read(path).ok()?;
+    let (size, pixels) = ferrum_core::instance::decode_thumbnail(&bytes, 2560)?;
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+    Some(ctx.load_texture("launcher-background", image, egui::TextureOptions::LINEAR))
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, rt: Arc<tokio::runtime::Runtime>) -> App {
         let paths = Paths::discover();
@@ -458,6 +473,7 @@ impl App {
             tx,
             rx,
             ctx: cc.egui_ctx.clone(),
+            background_texture: None,
             core,
             progress: Progress::new(),
             busy: 0,
@@ -475,6 +491,7 @@ impl App {
             new_loader_ver: None,
             mods: vec![],
             mods_for: None,
+            mods_search: String::new(),
             game_running: None,
             chg_versions: Vec::new(),
             chg_for: None,
@@ -486,6 +503,7 @@ impl App {
             game_log: VecDeque::new(),
             confirm_delete: false,
             store_query: String::new(),
+            store_search_due: None,
             store_source: Source::Modrinth,
             store_target: None,
             store_browse_only: false,
@@ -578,6 +596,8 @@ impl App {
             pack_pub_inst: None,
             pack_pub_name: String::new(),
             pack_pub_desc: String::new(),
+            pack_query: String::new(),
+            pack_delete_confirm: None,
             store_kind: ProjectKind::Mod,
             custom_open: false,
             custom_path: String::new(),
@@ -593,6 +613,7 @@ impl App {
             doctor: None,
             update: None,
         };
+        app.background_texture = load_background_texture(&app.ctx, &app.core.config.background_image);
         app.refresh_lists();
         #[cfg(windows)]
         if app.hwnd != 0 {
@@ -813,6 +834,8 @@ impl App {
 
     pub fn clear_store_results(&mut self) {
         self.store_results.clear();
+        self.store_loading = false;
+        self.store_search_due = None;
         self.store_total = 0;
         self.store_searched = false;
         self.store_error = None;
@@ -988,6 +1011,10 @@ impl App {
                     }
                     Err(e) => self.presence_error = Some(e),
                 }
+            }
+            Msg::PacksMutationFinished => {
+                self.packs_loaded = false;
+                self.pack_delete_confirm = None;
             }
             Msg::PacksListed(r) => {
                 self.packs_loading = false;
@@ -1195,10 +1222,10 @@ impl App {
                 }
             }
             Msg::StoreResults { append, gen, res } => {
-                self.store_loading = false;
                 if gen != self.store_gen {
                     return; // результат устаревшего запроса (фильтры уже поменялись)
                 }
+                self.store_loading = false;
                 match res {
                     Ok(p) => {
                         self.store_error = None;
@@ -1537,9 +1564,34 @@ impl eframe::App for App {
                 self.load_packs();
             }
         }
-        egui::Panel::left("nav").exact_size(150.0).show(ui, |ui| self.ui_nav(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.ui_status(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
+        if let Some(texture) = &self.background_texture {
+            let rect = ui.max_rect();
+            let size = texture.size_vec2();
+            let target_aspect = rect.width() / rect.height().max(1.0);
+            let source_aspect = size.x / size.y.max(1.0);
+            let uv = if source_aspect > target_aspect {
+                let w = target_aspect / source_aspect;
+                egui::Rect::from_min_max(egui::pos2((1.0 - w) * 0.5, 0.0), egui::pos2((1.0 + w) * 0.5, 1.0))
+            } else {
+                let h = source_aspect / target_aspect.max(0.01);
+                egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) * 0.5), egui::pos2(1.0, (1.0 + h) * 0.5))
+            };
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+            let veil = if self.core.config.theme_mode == "light" { egui::Color32::from_white_alpha(145) } else { egui::Color32::from_black_alpha(105) };
+            painter.rect_filled(rect, 0.0, veil);
+        }
+        let mut nav = egui::Panel::left("nav").exact_size(150.0);
+        let mut status = egui::Panel::bottom("status");
+        let mut central = egui::CentralPanel::default();
+        if self.background_texture.is_some() {
+            nav = nav.frame(egui::Frame::NONE);
+            status = status.frame(egui::Frame::NONE);
+            central = central.frame(egui::Frame::NONE);
+        }
+        nav.show(ui, |ui| self.ui_nav(ui));
+        status.show(ui, |ui| self.ui_status(ui));
+        central.show(ui, |ui| {
             self.ui_update_banner(ui);
             match self.tab {
                 Tab::Play => self.ui_play(ui),
