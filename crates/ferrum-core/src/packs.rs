@@ -244,11 +244,11 @@ fn apply_pack_update(zip_path: &Path, game_dir: &Path) -> Result<PackUpdateBacku
     std::fs::create_dir_all(&stage)?;
     std::fs::create_dir_all(&backup_dir)?;
 
-    let result: Result<(Vec<String>, Vec<String>)> = (|| {
+    let mut replaced = Vec::new();
+    let mut had_old = Vec::new();
+    let result: Result<()> = (|| {
         // Любая ошибка архива возникает до изменения рабочей папки.
         extract_pack(zip_path, &stage)?;
-        let mut replaced = Vec::new();
-        let mut had_old = Vec::new();
 
         for name in INCLUDE_DIRS {
             let staged = stage.join(name);
@@ -271,22 +271,26 @@ fn apply_pack_update(zip_path: &Path, game_dir: &Path) -> Result<PackUpdateBacku
                 std::fs::create_dir_all(&target)?;
             }
         }
-        Ok((replaced, had_old))
+        Ok(())
     })();
 
     match result {
-        Ok((replaced, had_old)) => {
+        Ok(()) => {
             let _ = std::fs::remove_dir_all(&stage);
             Ok(PackUpdateBackup { dir: backup_dir, replaced, had_old })
         }
         Err(error) => {
-            let rollback = rollback_pack_update_dirs(game_dir, &backup_dir, &[], &[]);
+            let rollback = rollback_pack_update_dirs(game_dir, &backup_dir, &replaced, &had_old);
             let _ = std::fs::remove_dir_all(&stage);
-            let _ = std::fs::remove_dir_all(&backup_dir);
-            if let Err(rollback_error) = rollback {
-                Err(anyhow!("обновление сборки не удалось: {error}; очистка временных файлов: {rollback_error}"))
-            } else {
-                Err(error)
+            match rollback {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&backup_dir);
+                    Err(error)
+                }
+                Err(rollback_error) => Err(anyhow!(
+                    "обновление сборки не удалось: {error}; восстановление не завершено: {rollback_error}. Резервные файлы оставлены в {}",
+                    backup_dir.display()
+                )),
             }
         }
     }
