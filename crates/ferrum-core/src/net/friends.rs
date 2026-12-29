@@ -190,8 +190,7 @@ impl Presence {
             .map_err(|e| anyhow!("{}", crate::tf!("не удалось запустить P2P-узел: {}", e)))?;
         let my_id = ep.id().to_string();
         match tokio::time::timeout(Duration::from_secs(30), ep.online()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => bail!("{}", crate::tf!("P2P-узел не смог подключиться к ретранслятору: {}", e)),
+            Ok(()) => {}
             Err(_) => bail!("{}", crate::i18n::tr("P2P-узел не подключился к ретранслятору за 30 секунд. Проверьте интернет или VPN.")),
         }
         let my_code = super::tunnel::encode_ticket(&ep.addr());
