@@ -89,6 +89,22 @@ struct FabricInstaller {
     stable: bool,
 }
 
+/// Разрешает только официально опубликованную версию загрузчика для выбранной Minecraft.
+async fn resolve_server_loader_version(
+    c: &reqwest::Client,
+    loader: Loader,
+    mc: &str,
+    requested: Option<&str>,
+) -> Result<String> {
+    let available = crate::loaders::list_loader_versions(c, loader, mc).await?;
+    match requested {
+        Some(version) => crate::modpack::resolve_loader_version(&available, version, loader, mc),
+        None => available.first().cloned().ok_or_else(|| {
+            anyhow!("{}", tf!("для {} нет версий под Minecraft {}", loader.label(), mc))
+        }),
+    }
+}
+
 /// Скачивает/устанавливает ядро в папку сервера.
 pub async fn install_server(
     paths: &Paths,
@@ -126,14 +142,7 @@ pub async fn install_server(
             http::download_file(c, &url, &dir.join("server.jar"), None, Some(progress)).await?;
         }
         ServerCore::Fabric => {
-            let lv = match &entry.core_version {
-                Some(v) => v.clone(),
-                None => crate::loaders::list_loader_versions(c, Loader::Fabric, mc)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| anyhow!("{}", tf!("для Fabric нет загрузчика под {}", mc)))?,
-            };
+            let lv = resolve_server_loader_version(c, Loader::Fabric, mc, entry.core_version.as_deref()).await?;
             let installers: Vec<FabricInstaller> = http::get_json(c, "https://meta.fabricmc.net/v2/versions/installer").await?;
             let inst = installers
                 .iter()
@@ -144,14 +153,7 @@ pub async fn install_server(
             forge::download_valid_jar(c, &url, &dir.join("fabric-server-launch.jar"), None, Some(progress)).await?;
         }
         ServerCore::Quilt => {
-            let lv = match &entry.core_version {
-                Some(v) => v.clone(),
-                None => crate::loaders::list_loader_versions(c, Loader::Quilt, mc)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| anyhow!("{}", tf!("для Quilt нет загрузчика под {}", mc)))?,
-            };
+            let lv = resolve_server_loader_version(c, Loader::Quilt, mc, entry.core_version.as_deref()).await?;
             let list: Vec<QuiltInstaller> = http::get_json(c, "https://meta.quiltmc.org/v3/versions/installer").await?;
             let inst = pick_quilt_installer(&list).ok_or_else(|| anyhow!("{}", tr("не найден установщик Quilt")))?;
             let installer = paths.cache_dir().join(format!("quilt-installer-{}.jar", inst.version));
@@ -172,14 +174,7 @@ pub async fn install_server(
         }
         ServerCore::Forge | ServerCore::NeoForge => {
             let loader = entry.core.loader().unwrap_or(Loader::Forge);
-            let lv = match &entry.core_version {
-                Some(v) => v.clone(),
-                None => crate::loaders::list_loader_versions(c, loader, mc)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под {}", loader.label(), mc)))?,
-            };
+            let lv = resolve_server_loader_version(c, loader, mc, entry.core_version.as_deref()).await?;
             let installer = forge::download_installer(c, &paths.cache_dir(), loader, mc, &lv, Some(progress)).await?;
             if loader == Loader::Forge && forge::is_legacy(mc) {
                 // старые установщики качают ванильный сервер с мёртвого адреса — кладём jar заранее

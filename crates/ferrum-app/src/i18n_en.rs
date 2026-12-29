@@ -635,4 +635,6 @@ pub const EN_DICT: &[(&str, &str)] = &[
     ("Распознанный mrpack или CurseForge-архив с ошибкой загрузчика больше не переключается молча в режим произвольного ZIP.", "A recognized mrpack or CurseForge archive with an unsupported loader no longer silently falls back to generic ZIP import."),
     ("Распознавание старых и новых серверных профилей", "Recognizing old and new server profiles"),
     ("Определение серверных сборок учитывает NeoForge 1.20.1 с его старым Maven-именем и новую четырёхчастную нумерацию NeoForge 26.x.", "Server-pack detection now recognizes the old NeoForge 1.20.1 Maven coordinate and the new four-part NeoForge 26.x version scheme."),
+    ("Выбранная версия дополнительно сверяется со списком, совместимым с этой версией Minecraft.", "The selected version is also checked against the list of loaders compatible with this Minecraft version."),
+    ("Некоторые очень старые установщики Forge могут быть неисправны на стороне самого проекта. Ferrum проверяет результат и не сообщает об успешной установке, пока не появились корректный профиль и JAR загрузчика.", "Some very old Forge installers may be broken upstream. Ferrum verifies the result and does not report a successful install until a valid profile and loader JAR have been created."),
 ];
