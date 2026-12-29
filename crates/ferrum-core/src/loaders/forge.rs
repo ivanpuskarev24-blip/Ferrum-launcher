@@ -92,7 +92,13 @@ pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Optio
             continue;
         }
         if let Ok(j) = read_version_json(paths, &name) {
-            if j.inherits_from.as_deref() == Some(mc) {
+            let parent_matches = j.inherits_from.as_deref().is_some_and(|parent| {
+                parent == mc
+                    // NeoForge can target a patch-level vanilla version while the UI
+                    // exposes its shortened Minecraft line (for example 26.4 -> 26.4.1).
+                    || (loader == Loader::NeoForge && parent.starts_with(&format!("{mc}.")))
+            });
+            if parent_matches {
                 return Some(name);
             }
         }
@@ -302,6 +308,25 @@ mod tests {
         let names: Vec<_> = jobs.iter().map(|j| j.dest.strip_prefix(dir.join("libs")).unwrap().to_string_lossy().replace('\\', "/")).collect();
         assert_eq!(names, ["a/a.jar", "b/b.jar"]);
         assert_eq!(jobs[0].size, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neoforge_accepts_patch_level_parent_for_short_minecraft_line() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-neoforge-parent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::at(dir.join("data"));
+        let version_dir = paths.versions_dir().join("26.4.1.7-neoforge");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("26.4.1.7-neoforge.json"),
+            r#"{"id":"26.4.1.7-neoforge","inheritsFrom":"26.4.1","mainClass":"net.neoforged.fml.loading.targets.CommonLaunchHandler"}"#,
+        ).unwrap();
+
+        assert_eq!(
+            find_existing(&paths, Loader::NeoForge, "26.4", "26.4.1.7").as_deref(),
+            Some("26.4.1.7-neoforge")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
