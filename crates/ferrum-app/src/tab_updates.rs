@@ -145,27 +145,30 @@ impl App {
         };
         let (mut check, mut apply_all, mut apply_one) = (false, false, None::<String>);
         let idle = self.busy == 0 && !checking;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(idle, egui::Button::new(tr("Проверить обновления")))
-                .on_hover_text(tr("Моды, ресурспаки, шейдеры и плагины, установленные из магазина, а также файлы, которые удалось опознать по хэшу на Modrinth"))
-                .clicked()
-            {
-                check = true;
-            }
-            if checking {
-                ui.spinner();
-                ui.label(tr("Проверка обновлений…"));
-            } else if !items.is_empty() {
-                if ui.add_enabled(idle, egui::Button::new(tf!("Обновить всё ({})", items.len()))).clicked() {
-                    apply_all = true;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(idle, egui::Button::new(tr("Проверить обновления")))
+                    .on_hover_text(tr("Моды, ресурспаки, шейдеры и плагины, установленные из магазина, а также файлы, которые удалось опознать по хэшу на Modrinth"))
+                    .clicked()
+                {
+                    check = true;
                 }
-            } else if checked && err.is_none() {
-                ui.weak(tr("Всё актуально"));
-            }
-            if let Some(e) = &err {
-                ui.colored_label(crate::theme::BAD, e);
-            }
+                if checking {
+                    ui.spinner();
+                    ui.label(tr("Проверка обновлений…"));
+                } else if !items.is_empty() {
+                    if ui.add_enabled(idle, egui::Button::new(tf!("Обновить всё ({})", items.len()))).clicked() {
+                        apply_all = true;
+                    }
+                } else if checked && err.is_none() {
+                    ui.weak(tr("Всё актуально"));
+                }
+                if let Some(e) = &err {
+                    ui.colored_label(crate::theme::BAD, e);
+                }
+            });
         });
         if !items.is_empty() {
             egui::ScrollArea::vertical().id_salt(format!("upd_scroll_{scope}")).max_height(240.0).show(ui, |ui| {
