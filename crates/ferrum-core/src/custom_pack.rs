@@ -451,7 +451,7 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
             // Ограничиваем чтение размером, объявленным в заголовке, и проверяем,
             // что поток действительно отдал весь ожидаемый объём.
             let expected = entry.size;
-            let mut limited = reader.take(expected);
+            let mut limited = std::io::Read::take(reader, expected);
             let result = sevenz_rust2::default_entry_extract_fn(entry, &mut limited, path)?;
             if !entry.is_directory() && limited.limit() != 0 {
                 return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "часть файла 7z оказалась короче заявленного размера").into());
