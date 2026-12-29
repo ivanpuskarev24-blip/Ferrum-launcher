@@ -1622,7 +1622,7 @@ impl eframe::App for App {
             painter.rect_filled(rect, 0.0, veil);
         }
 
-        let mut nav = egui::Panel::left("nav").exact_size(150.0);
+        let mut nav = egui::Panel::left("nav").exact_size(176.0);
         let mut status = egui::Panel::bottom("status");
         let mut central = egui::CentralPanel::default();
         if custom_background {
@@ -1634,6 +1634,15 @@ impl eframe::App for App {
         status.show(ui, |ui| self.ui_status(ui));
         central.show(ui, |ui| {
             self.ui_update_banner(ui);
+            let (eyebrow, title, subtitle) = match self.tab {
+                Tab::Play => (tr("РАБОЧЕЕ ПРОСТРАНСТВО"), tr("Играть"), tr("Ваши сборки, моды и игровые настройки в одном месте")),
+                Tab::Store => (tr("КАТАЛОГ КОНТЕНТА"), tr("Магазин"), tr("Моды, карты, ресурспаки и дополнения для Minecraft")),
+                Tab::Server => (tr("СВОЯ ИГРОВАЯ СРЕДА"), tr("Серверы"), tr("Создавайте, запускайте и обслуживайте свои серверы")),
+                Tab::Friends => (tr("СОВМЕСТНАЯ ИГРА"), tr("Друзья"), tr("Статус друзей и подключение к общим мирам")),
+                Tab::Packs => (tr("БИБЛИОТЕКА КОМАНДЫ"), tr("Сборки авторов"), tr("Установка и обновление общих сборок Ferrum")),
+                Tab::Settings => (tr("ПЕРСОНАЛИЗАЦИЯ"), tr("Настройки"), tr("Внешний вид, загрузки, игра и подключённые сервисы")),
+            };
+            crate::ui_components::page_header(ui, eyebrow, title, subtitle);
             match self.tab {
                 Tab::Play => self.ui_play(ui),
                 Tab::Store => self.ui_store(ui),
@@ -1659,13 +1668,47 @@ impl eframe::App for App {
 
 impl App {
     fn ui_nav(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new("Ferrum").heading().color(crate::theme::accent()));
-        ui.small(format!("v{}", updater::current_version()));
         ui.add_space(10.0);
-        for (t, label) in [(Tab::Play, tr("Играть")), (Tab::Store, tr("Магазин")), (Tab::Server, tr("Сервер")), (Tab::Friends, tr("Друзья")), (Tab::Packs, tr("Сборки авторов")), (Tab::Settings, tr("Настройки"))] {
-            ui.selectable_value(&mut self.tab, t, label);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("F").size(30.0).strong().color(crate::theme::accent()));
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("FERRUM").size(17.0).strong());
+                ui.small(tr("Игровой лаунчер"));
+            });
+        });
+        ui.small(egui::RichText::new(format!("v{}", updater::current_version())).color(ui.visuals().weak_text_color()));
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        for (t, mark, label) in [
+            (Tab::Play, "01", tr("Играть")),
+            (Tab::Store, "02", tr("Магазин")),
+            (Tab::Server, "03", tr("Сервер")),
+            (Tab::Friends, "04", tr("Друзья")),
+            (Tab::Packs, "05", tr("Сборки авторов")),
+            (Tab::Settings, "06", tr("Настройки")),
+        ] {
+            let selected = self.tab == t;
+            let response = ui.add_sized(
+                [ui.available_width(), 38.0],
+                egui::SelectableLabel::new(
+                    selected,
+                    egui::RichText::new(format!("{mark}   {label}"))
+                        .strong()
+                        .color(if selected { crate::theme::accent() } else { ui.visuals().text_color() }),
+                ),
+            );
+            if response.clicked() {
+                self.tab = t;
+            }
         }
+
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.separator();
+            ui.small(tr("Ferrum Launcher"));
+            ui.small(tr("Только для вашей команды"));
+        });
     }
 
     fn ui_status(&mut self, ui: &mut egui::Ui) {
