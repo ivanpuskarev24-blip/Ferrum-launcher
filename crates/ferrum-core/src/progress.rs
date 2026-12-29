@@ -29,7 +29,7 @@ pub struct ProgressSnapshot {
     pub bytes_total: u64,
     pub files_done: u64,
     pub files_total: u64,
-    /// Средняя скорость загрузки, байт/с (0 — пока неизвестна).
+    /// Скорость передачи за скользящее двухсекундное окно, байт/с (0 — пока неизвестна).
     pub speed_bps: f64,
 }
 
