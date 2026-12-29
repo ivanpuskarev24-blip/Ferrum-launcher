@@ -40,7 +40,6 @@ impl App {
     }
 
     pub fn ui_friends(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Друзья"));
         if self.friends.is_empty() && self.presence.is_none() {
             self.friends = friends::load_friends(&self.core.paths);
         }
