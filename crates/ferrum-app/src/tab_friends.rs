@@ -93,7 +93,10 @@ impl App {
                             f.addr = full.clone();
                         }
                         let _ = friends::save_friends(&self.core.paths, &self.friends);
-                        self.friend_msg = Some(tr("Этот друг уже в списке").to_string());
+                        if let Some(p) = &self.presence {
+                            p.set_friends(self.friends.iter().map(|f| f.id.clone()).collect());
+                        }
+                        self.friend_msg = Some(tr("Адрес друга обновлён. Повторно проверяю соединение.").to_string());
                     }
                     Ok(id) => {
                         let name = if self.friend_name.trim().is_empty() { tf!("Друг {}", self.friends.len() + 1) } else { self.friend_name.trim().to_string() };
