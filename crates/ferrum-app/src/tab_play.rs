@@ -353,6 +353,48 @@ impl App {
         }
         ui.separator();
 
+        let dirty = if inst.loader != Loader::Vanilla && ui.available_width() >= 900.0 {
+            let mut changed = false;
+            ui.columns(2, |columns| {
+                changed = self.ui_instance_settings(&mut columns[0], &mut inst);
+                self.ui_change_loader(&mut columns[1], &inst);
+            });
+            changed
+        } else {
+            let changed = self.ui_instance_settings(ui, &mut inst);
+            if inst.loader != Loader::Vanilla {
+                self.ui_change_loader(ui, &inst);
+            }
+            changed
+        };
+        if dirty {
+            self.save_instance(inst.clone());
+        }
+
+        ui.add_space(6.0);
+        let scope = format!("i:{}", inst.id);
+        egui::CollapsingHeader::new(tr("Обновления")).id_salt("upd_panel").default_open(true).show(ui, |ui| self.ui_updates(ui, &scope));
+        egui::CollapsingHeader::new(tr("Резервные копии миров")).id_salt("bk_panel").show(ui, |ui| self.ui_backups(ui, &scope));
+        let mscope = format!("m:{}", inst.id);
+        egui::CollapsingHeader::new(tr("Откат модов (снимки)")).id_salt("msnap_panel").show(ui, |ui| self.ui_backups(ui, &mscope));
+        ui.add_space(6.0);
+        self.mods_table(ui, &inst);
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(tr("Лог игры")).default_open(self.game_running.is_some()).show(ui, |ui| {
+            let text = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
+            log_buttons(ui, &text, &self.core.paths.root, "game-log.txt", &mut self.status);
+            if ui.button(tr("Собрать отчёт для разработчика")).on_hover_text(tr("Один файл: версия лаунчера, система, список модов, последний лог и вывод детектора. Ключи и токены не включаются.")).clicked() {
+                self.make_report(Some(inst.clone()));
+            }
+            egui::ScrollArea::vertical().id_salt("game_log").max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                // Только для чтения, но текст можно выделять и копировать.
+                let mut view: &str = &text;
+                ui.add(egui::TextEdit::multiline(&mut view).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10));
+            });
+        });
+    }
+
+    fn ui_instance_settings(&mut self, ui: &mut egui::Ui, inst: &mut ferrum_core::instance::Instance) -> bool {
         let mut dirty = false;
         egui::CollapsingHeader::new(tr("Настройки сборки")).default_open(false).show(ui, |ui| {
             let mut mem = inst.memory_mb.unwrap_or(self.core.config.default_memory_mb);
@@ -402,34 +444,7 @@ impl App {
                 dirty = true;
             }
         });
-        if dirty {
-            self.save_instance(inst.clone());
-        }
-
-        ui.add_space(6.0);
-        let scope = format!("i:{}", inst.id);
-        egui::CollapsingHeader::new(tr("Обновления")).id_salt("upd_panel").default_open(true).show(ui, |ui| self.ui_updates(ui, &scope));
-        egui::CollapsingHeader::new(tr("Резервные копии миров")).id_salt("bk_panel").show(ui, |ui| self.ui_backups(ui, &scope));
-        if inst.loader != Loader::Vanilla {
-            self.ui_change_loader(ui, &inst);
-        }
-        let mscope = format!("m:{}", inst.id);
-        egui::CollapsingHeader::new(tr("Откат модов (снимки)")).id_salt("msnap_panel").show(ui, |ui| self.ui_backups(ui, &mscope));
-        ui.add_space(6.0);
-        self.mods_table(ui, &inst);
-        ui.add_space(6.0);
-        egui::CollapsingHeader::new(tr("Лог игры")).default_open(self.game_running.is_some()).show(ui, |ui| {
-            let text = self.game_log.iter().cloned().collect::<Vec<_>>().join("\n");
-            log_buttons(ui, &text, &self.core.paths.root, "game-log.txt", &mut self.status);
-            if ui.button(tr("Собрать отчёт для разработчика")).on_hover_text(tr("Один файл: версия лаунчера, система, список модов, последний лог и вывод детектора. Ключи и токены не включаются.")).clicked() {
-                self.make_report(Some(inst.clone()));
-            }
-            egui::ScrollArea::vertical().id_salt("game_log").max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
-                // Только для чтения, но текст можно выделять и копировать.
-                let mut view: &str = &text;
-                ui.add(egui::TextEdit::multiline(&mut view).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(10));
-            });
-        });
+        dirty
     }
 
     fn mods_table(&mut self, ui: &mut egui::Ui, inst: &ferrum_core::instance::Instance) {
