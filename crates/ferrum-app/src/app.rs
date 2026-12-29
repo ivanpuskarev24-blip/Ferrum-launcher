@@ -1642,7 +1642,7 @@ impl eframe::App for App {
                 Tab::Packs => (tr("БИБЛИОТЕКА КОМАНДЫ"), tr("Сборки авторов"), tr("Установка и обновление общих сборок Ferrum")),
                 Tab::Settings => (tr("ПЕРСОНАЛИЗАЦИЯ"), tr("Настройки"), tr("Внешний вид, загрузки, игра и подключённые сервисы")),
             };
-            crate::ui_components::page_header(ui, eyebrow, title, subtitle);
+            crate::ui_components::page_header(ui, &eyebrow, &title, &subtitle);
             match self.tab {
                 Tab::Play => self.ui_play(ui),
                 Tab::Store => self.ui_store(ui),
