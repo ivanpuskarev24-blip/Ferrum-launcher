@@ -1692,7 +1692,7 @@ impl App {
             let selected = self.tab == t;
             let response = ui.add_sized(
                 [ui.available_width(), 38.0],
-                egui::SelectableLabel::new(
+                egui::Button::selectable(
                     selected,
                     egui::RichText::new(format!("{mark}   {label}"))
                         .strong()
