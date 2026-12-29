@@ -1613,7 +1613,9 @@ impl eframe::App for App {
         } else if let Some(color) = crate::theme::parse_color(&self.core.config.background_color) {
             painter.rect_filled(rect, 0.0, color);
         }
-        if custom_background {
+        // Полупрозрачную вуаль кладём только на фотографии: однотонный цвет
+        // должен оставаться ровно таким, каким его выбрал пользователь.
+        if self.background_texture.is_some() {
             let veil = if self.core.config.theme_mode == "light" {
                 egui::Color32::from_white_alpha(145)
             } else {
