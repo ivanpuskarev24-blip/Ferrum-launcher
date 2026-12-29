@@ -454,11 +454,10 @@ async fn fetch_part(c: reqwest::Client, url: String, dest: PathBuf, size: u64, p
 
         // Сначала пробуем временную ссылку CDN, полученную из предыдущего ответа API.
         // Если она истекла, ниже запрашиваем свежую ссылку через GitHub API.
-        let mut candidates: Vec<(String, bool)> = Vec::new();
+        let mut candidates: Vec<(String, bool)> = vec![(url.clone(), true)];
         if let Some(direct) = direct_url.clone() {
             candidates.push((direct, false));
         }
-        candidates.push((url.clone(), true));
 
         for (target, is_api) in candidates {
             let counted = crate::progress::Progress::child(Some(&p));
