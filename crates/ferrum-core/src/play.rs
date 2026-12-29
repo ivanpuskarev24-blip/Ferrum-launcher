@@ -158,7 +158,7 @@ impl Core {
                     .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под Minecraft {}", loader.label(), mc)))?,
             };
             let java = self.installer_java(loader, mc, manifest.as_ref(), p).await?;
-            let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, loader, mc, &lv, p).await?;
+            let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, loader, mc, &lv, p, self.config.download_concurrency).await?;
             (Some(lv), id)
         };
         let mut inst = instance::create(&self.paths, name, mc, loader, lv, &version_id)?;
@@ -192,7 +192,7 @@ impl Core {
         p.reset(&tr("Установка загрузчика"));
         let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
         let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
-        let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p).await?;
+        let id = loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p, self.config.download_concurrency).await?;
         inst.loader_version = Some(lv.clone());
         inst.version_id = id;
         instance::save(&self.paths, inst)?;
@@ -207,7 +207,7 @@ impl Core {
             let lv = inst.loader_version.clone().ok_or_else(|| anyhow!("{}", tr("у сборки не указана версия загрузчика")))?;
             let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
             let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
-            loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p).await?;
+            loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p, self.config.download_concurrency).await?;
         }
         let manifest = if manifest.is_some() { manifest } else { self.manifest_for(&inst.version_id).await };
         install::prepare(&self.paths, &self.http, manifest.as_ref(), &inst.version_id, self.config.download_concurrency, p).await
@@ -328,7 +328,7 @@ impl Core {
         let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
         let req = server::install::required_java(&self.paths, &self.http, manifest.as_ref(), &entry.mc_version).await?;
         let java = self.java_for(entry.java_path.as_deref(), req, p).await?;
-        server::install::install_server(&self.paths, &self.http, manifest.as_ref(), &java, entry, p).await
+        server::install::install_server(&self.paths, &self.http, manifest.as_ref(), &java, entry, self.config.download_concurrency, p).await
     }
 
     /// Запуск сервера: проверка EULA, авто-деление модов из связанной сборки, старт процесса.
