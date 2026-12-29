@@ -143,11 +143,25 @@ pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<Down
 }
 
 /// Заранее скачивает библиотеки установщика. Чего не вышло — установщик попробует сам.
-pub(crate) async fn prefetch_libraries(c: &reqwest::Client, installer: &Path, libs_dir: &Path, loader: Loader, progress: &SharedProgress) {
+pub(crate) async fn prefetch_libraries(
+    c: &reqwest::Client,
+    installer: &Path,
+    libs_dir: &Path,
+    loader: Loader,
+    concurrency: usize,
+    progress: &SharedProgress,
+) {
     let jobs = installer_libraries(installer, libs_dir);
     if !jobs.is_empty() {
         progress.set_label(&crate::tf!("Скачивание библиотек {}", loader.label()));
-        let _ = http::download_all_soft(c, jobs, 16, progress).await;
+        let failed = http::download_all_soft(c, jobs, concurrency.max(1), progress).await;
+        if !failed.is_empty() {
+            progress.set_label(&crate::tf!(
+                "Не удалось предварительно скачать {} библиотек {} — установщик попробует загрузить их сам",
+                failed.len(),
+                loader.label()
+            ));
+        }
     }
 }
 
@@ -161,6 +175,7 @@ pub async fn install(
     mc: &str,
     lv: &str,
     progress: &SharedProgress,
+    download_concurrency: usize,
 ) -> Result<String> {
     if let Some(id) = find_existing(paths, loader, mc, lv) {
         return Ok(id);
@@ -182,7 +197,7 @@ pub async fn install(
     if !profiles.exists() {
         std::fs::write(&profiles, r#"{"profiles":{},"settings":{},"version":3}"#)?;
     }
-    prefetch_libraries(c, &installer, &paths.libraries_dir(), loader, progress).await;
+    prefetch_libraries(c, &installer, &paths.libraries_dir(), loader, download_concurrency, progress).await;
     progress.set_label(&crate::tf!("Установка {} (может занять несколько минут)", loader.label()));
     let mut cmd = tokio::process::Command::new(java);
     cmd.arg("-jar")
