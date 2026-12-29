@@ -603,6 +603,20 @@ async fn stream_to_file(mut resp: reqwest::Response, dest: &Path, sha1: Option<&
     tmp.commit(dest).await
 }
 
+/// Сохраняет ответ с контролем устойчивого падения скорости.
+/// При деградации возвращает Stalled, чтобы вызывающий код мог перейти на новый URL.
+pub(crate) async fn save_response_monitored(
+    c: &reqwest::Client,
+    resp: reqwest::Response,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: &SharedProgress,
+    size: u64,
+) -> Result<()> {
+    let save = save_response(c, resp, dest, sha1, Some(progress), None);
+    unless_stalled(save, progress, size).await
+}
+
 /// Сохраняет уже начатый ответ в файл: большой файл с поддержкой кусков — несколькими соединениями.
 pub(crate) async fn save_response(
     c: &reqwest::Client,
