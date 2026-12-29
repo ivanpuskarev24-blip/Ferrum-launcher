@@ -115,52 +115,61 @@ fn page_url(kind: &str, slug: &str) -> String {
 }
 
 pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> {
-    let resp = c
-        .get(format!("{BASE}/search"))
-        .query(&[
-            ("query", q.text.clone()),
-            ("facets", build_facets(q)),
-            ("limit", if q.kind == ProjectKind::World { 50u32 } else { q.limit }.to_string()),
-            ("offset", q.offset.to_string()),
-            (
-                "index",
-                match q.sort {
-                    SortBy::Relevance => "relevance",
-                    SortBy::Downloads => "downloads",
-                    SortBy::Updated => "updated",
-                    SortBy::Newest => "newest",
-                }
-                .to_string(),
-            ),
-        ])
-        .send()
-        .await?
-        .error_for_status()?;
-    let r: SearchResp = resp.json().await?;
-    let mut hits = r.hits;
-    if q.kind == ProjectKind::World {
-        // Отбираем только modpack-проекты, где Better Worlds указан как обязательная зависимость.
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut page_offset = q.offset;
+    let mut total_hits = 0u64;
+    let pages = if q.kind == ProjectKind::World { 5 } else { 1 };
+    for _ in 0..pages {
+        let limit = if q.kind == ProjectKind::World { 100u32 } else { q.limit };
+        let resp = c
+            .get(format!("{BASE}/search"))
+            .query(&[
+                ("query", q.text.clone()),
+                ("facets", build_facets(q)),
+                ("limit", limit.to_string()),
+                ("offset", page_offset.to_string()),
+                (
+                    "index",
+                    match q.sort {
+                        SortBy::Relevance => "relevance",
+                        SortBy::Downloads => "downloads",
+                        SortBy::Updated => "updated",
+                        SortBy::Newest => "newest",
+                    }
+                    .to_string(),
+                ),
+            ])
+            .send()
+            .await?
+            .error_for_status()?;
+        let r: SearchResp = resp.json().await?;
+        total_hits = r.total_hits;
+        let page_len = r.hits.len() as u32;
+        if q.kind != ProjectKind::World {
+            hits = r.hits;
+            break;
+        }
+        // У Modrinth нет отдельного project_type для карт: они публикуются как modpack.
+        // Проверяем несколько страниц, иначе обычные популярные сборки заполняют первую страницу.
+        let page_hits = r.hits;
         let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
         let mut tasks = tokio::task::JoinSet::new();
-        for (index, hit) in hits.iter().enumerate() {
-            let (client, id, mc, semaphore) = (
-                c.clone(),
-                hit.project_id.clone(),
-                q.mc_version.clone(),
-                semaphore.clone(),
-            );
+        for (index, hit) in page_hits.iter().enumerate() {
+            let (client, id, mc, semaphore) = (c.clone(), hit.project_id.clone(), q.mc_version.clone(), semaphore.clone());
             tasks.spawn(async move {
                 let _permit = semaphore.acquire_owned().await.ok();
                 (index, is_map_project(&client, &id, mc.as_deref()).await)
             });
         }
-        let mut keep = vec![false; hits.len()];
+        let mut keep = vec![false; page_hits.len()];
         while let Some(joined) = tasks.join_next().await {
-            if let Ok((index, is_map)) = joined {
-                keep[index] = is_map;
-            }
+            if let Ok((index, is_map)) = joined { keep[index] = is_map; }
         }
-        hits = hits.into_iter().enumerate().filter_map(|(i, hit)| keep[i].then_some(hit)).collect();
+        hits.extend(page_hits.into_iter().enumerate().filter_map(|(i, hit)| keep[i].then_some(hit)));
+        if hits.len() >= q.limit as usize || page_len == 0 || page_offset.saturating_add(page_len) >= total_hits as u32 {
+            break;
+        }
+        page_offset = page_offset.saturating_add(page_len);
     }
     let items: Vec<StoreProject> = hits
         .into_iter()
@@ -181,7 +190,7 @@ pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> 
             gallery: h.gallery.into_iter().take(10).map(|u| GalleryImage { thumb: u.clone(), full: u }).collect(),
         })
         .collect();
-    let total = if q.kind == ProjectKind::World { items.len() as u64 } else { r.total_hits };
+    let total = if q.kind == ProjectKind::World { items.len() as u64 } else { total_hits };
     Ok(SearchPage { items, total })
 }
 
@@ -352,6 +361,7 @@ async fn is_map_project(c: &reqwest::Client, id: &str, mc: Option<&str>) -> bool
     let Ok(response) = response.error_for_status() else { return false };
     let Ok(versions) = response.json::<Vec<VersionResp>>().await else { return false };
     is_better_world_pack(&versions)
+        || versions.iter().any(|version| version.files.iter().any(|file| file.filename.to_ascii_lowercase().ends_with(".zip")))
 }
 
 

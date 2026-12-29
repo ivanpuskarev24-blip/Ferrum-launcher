@@ -584,6 +584,7 @@ async fn download_segmented(
 
 async fn stream_to_file(mut resp: reqwest::Response, dest: &Path, sha1: Option<&str>, progress: Option<&SharedProgress>) -> Result<()> {
     let url = resp.url().to_string();
+    if let (Some(p), Some(size)) = (progress, resp.content_length()) { p.set_total_if_empty(size); }
     let tmp = TempFile::new(dest);
     let mut file = BufWriter::with_capacity(256 * 1024, tokio::fs::File::create(tmp.path()).await?);
     let mut hasher = Sha1::new();
@@ -612,6 +613,7 @@ pub(crate) async fn save_response(
     curseforge_key: Option<&str>,
 ) -> Result<()> {
     if let Some(size) = ranged_size(&resp) {
+        if let Some(p) = progress { p.set_total_if_empty(size); }
         let seg = crate::progress::Progress::child(progress);
         let r = download_segmented(c, resp, dest, sha1, &seg, size, curseforge_key).await;
         if r.is_err() {

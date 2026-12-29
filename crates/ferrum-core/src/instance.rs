@@ -184,7 +184,7 @@ pub fn create(
         pack_updated: 0,
         join_host: None,
     };
-    std::fs::create_dir_all(mods_dir(paths, &id))?;
+    if loader != Loader::Vanilla { std::fs::create_dir_all(mods_dir(paths, &id))?; }
     save(paths, &inst)?;
     Ok(inst)
 }
@@ -231,6 +231,7 @@ mod tests {
         assert_eq!(b.id, "instance-2");
         assert_eq!(list(&paths).len(), 2);
         assert!(mods_dir(&paths, &a.id).exists());
+        assert!(!mods_dir(&paths, &b.id).exists());
         delete(&paths, &a.id).unwrap();
         assert_eq!(list(&paths).len(), 1);
         assert!(create(&paths, "  ", "1", Loader::Vanilla, None, "1").is_err());

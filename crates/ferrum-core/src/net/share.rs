@@ -21,7 +21,7 @@ use tokio::io::AsyncWriteExt;
 pub const JOIN_ALPN: &[u8] = b"ferrum/join/1";
 
 /// Что нужно другу, чтобы зайти: моды и их настройки. Миры, скриншоты, логи и настройки самой игры не отдаются.
-const SHARED_DIRS: [&str; 5] = ["mods", "config", "defaultconfigs", "kubejs", "scripts"];
+const SHARED_DIRS: [&str; 6] = ["mods", "config", "defaultconfigs", "kubejs", "scripts", "resourcepacks"];
 const MOD_EXT: [&str; 3] = [".jar", ".zip", ".litemod"];
 const MAX_CONFIG_FILE: u64 = 4 * 1024 * 1024;
 const MAX_CONFIG_TOTAL: u64 = 64 * 1024 * 1024;
@@ -174,13 +174,11 @@ impl Share {
                 continue;
             }
             let Ok(size) = std::fs::metadata(&path).map(|m| m.len()) else { continue };
-            let (sha1, source, cf) = if rel.starts_with("mods/") {
-                if size > MAX_FILE {
-                    continue;
-                }
+            let (sha1, source, cf) = if rel.starts_with("mods/") || rel.starts_with("resourcepacks/") {
+                if size > MAX_FILE { continue; }
                 let Ok(sha1) = crate::http::file_sha1(&path) else { continue };
                 let name = rel.rsplit('/').next().unwrap_or(&rel);
-                let cf = manifest.mods.get(name).filter(|r| r.source == "curseforge").and_then(|r| Some((r.project_id.parse().ok()?, r.file_id.parse().ok()?)));
+                let cf = if rel.starts_with("mods/") { manifest.mods.get(name).filter(|r| r.source == "curseforge").and_then(|r| Some((r.project_id.parse().ok()?, r.file_id.parse().ok()?))) } else { None };
                 (sha1, FileSource::Disk(path), cf)
             } else {
                 let low = rel.to_ascii_lowercase();

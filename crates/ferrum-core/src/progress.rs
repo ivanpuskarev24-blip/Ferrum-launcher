@@ -1,6 +1,7 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Общий индикатор прогресса: пишут фоновые задачи, читает GUI.
 #[derive(Default)]
@@ -10,7 +11,7 @@ pub struct Progress {
     files_total: AtomicU64,
     files_done: AtomicU64,
     label: Mutex<String>,
-    started: Mutex<Option<Instant>>,
+    speed_samples: Mutex<VecDeque<(Instant, u64)>>,
     parent: Option<Arc<Progress>>,
 }
 
@@ -41,7 +42,7 @@ impl Progress {
         self.done.store(0, Ordering::Relaxed);
         self.files_total.store(0, Ordering::Relaxed);
         self.files_done.store(0, Ordering::Relaxed);
-        *self.started.lock().unwrap() = Some(Instant::now());
+        self.speed_samples.lock().unwrap().clear();
         self.set_label(label);
     }
     pub fn set_label(&self, s: &str) {
@@ -53,11 +54,23 @@ impl Progress {
     pub fn add_total(&self, n: u64) {
         self.total.fetch_add(n, Ordering::Relaxed);
     }
+    /// Устанавливает размер одиночной загрузки, если общий размер ещё не задан.
+    pub fn set_total_if_empty(&self, n: u64) {
+        if n == 0 { return; }
+        let _ = self.total.compare_exchange(0, n, Ordering::Relaxed, Ordering::Relaxed);
+        if let Some(parent) = &self.parent { parent.set_total_if_empty(n); }
+    }
     pub fn add_done(&self, n: u64) {
         self.done.fetch_add(n, Ordering::Relaxed);
-        if let Some(p) = &self.parent {
-            p.add_done(n);
+        if n > 0 {
+            let now = Instant::now();
+            let mut samples = self.speed_samples.lock().unwrap();
+            samples.push_back((now, n));
+            while samples.front().is_some_and(|(at, _)| now.duration_since(*at) > Duration::from_secs(2)) {
+                samples.pop_front();
+            }
         }
+        if let Some(p) = &self.parent { p.add_done(n); }
     }
     /// Счётчик одной попытки загрузки: байты видны и в общем, а неудачную попытку можно вычесть.
     pub fn child(parent: Option<&SharedProgress>) -> SharedProgress {
@@ -97,14 +110,15 @@ impl Progress {
             (None, Some(b)) => b,
             (None, None) => 0.0,
         };
-        let speed = self
-            .started
-            .lock()
-            .unwrap()
-            .map(|t| t.elapsed().as_secs_f64())
-            .filter(|s| *s > 0.7 && bd > 0)
-            .map(|s| bd as f64 / s)
-            .unwrap_or(0.0);
+        // Скользящее окно вместо среднего с момента старта: простои между этапами не искажают скорость.
+        let speed = {
+            let now = Instant::now();
+            let mut samples = self.speed_samples.lock().unwrap();
+            while samples.front().is_some_and(|(at, _)| now.duration_since(*at) > Duration::from_secs(2)) { samples.pop_front(); }
+            let bytes: u64 = samples.iter().map(|(_, n)| *n).sum();
+            let elapsed = samples.front().map(|(at, _)| now.duration_since(*at).as_secs_f64()).unwrap_or(0.0);
+            if elapsed >= 0.3 { bytes as f64 / elapsed } else { 0.0 }
+        };
         ProgressSnapshot {
             label: self.label(),
             fraction,

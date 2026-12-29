@@ -52,6 +52,11 @@ pub struct PackMeta {
     /// Размеры частей в том же порядке (нужны, чтобы не качать готовую часть заново).
     #[serde(default, skip_serializing)]
     pub part_sizes: Vec<u64>,
+    /// GitHub-пользователь, создавший релиз. Не входит в метаданные публикации.
+    #[serde(skip)]
+    pub publisher: String,
+    #[serde(skip)]
+    pub is_mine: bool,
 }
 
 /// Размер одной части при загрузке на GitHub.
@@ -231,6 +236,14 @@ async fn check(resp: reqwest::Response) -> Result<Value> {
     Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
+async fn current_user_login(c: &reqwest::Client, token: &str) -> Result<String> {
+    if token.trim().is_empty() {
+        bail!("{}", tr("для управления своими сборками укажите токен GitHub в настройках"));
+    }
+    let user = check(req(c, reqwest::Method::GET, "https://api.github.com/user", token).send().await?).await?;
+    user["login"].as_str().map(str::to_string).ok_or_else(|| anyhow!("{}", tr("GitHub не сообщил имя пользователя для токена")))
+}
+
 /// Список опубликованных сборок.
 /// `own_token` — токен автора из настроек (если есть): с токеном лимит GitHub 5000 запросов в час вместо 60.
 /// Последний удачный ответ сохраняется и показывается, когда GitHub временно отказывает.
@@ -254,6 +267,7 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
         // лимит запросов или нет сети — показываем сохранённый список
         Err(e) => std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).ok_or(e)?,
     };
+    let login = if own_token.trim().is_empty() { String::new() } else { current_user_login(c, own_token).await.unwrap_or_default() };
     let mut out = Vec::new();
     for r in v.as_array().cloned().unwrap_or_default() {
         if !r["tag_name"].as_str().unwrap_or("").starts_with("pack-") {
@@ -261,6 +275,8 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
         }
         let Some(body) = r["body"].as_str() else { continue };
         let Ok(mut m) = serde_json::from_str::<PackMeta>(body) else { continue };
+        m.publisher = r["author"]["login"].as_str().unwrap_or_default().to_string();
+        m.is_mine = !login.is_empty() && login.eq_ignore_ascii_case(&m.publisher);
         // части: «<id>.fpack» (одним файлом) или «<id>.fpack.001», «.002» …
         let mut assets: Vec<(String, u64, u64)> = r["assets"]
             .as_array()
@@ -473,7 +489,7 @@ async fn init_repo(c: &reqwest::Client, repo: &str, token: &str) -> Result<()> {
 }
 
 /// Публикует сборку автора (нужен токен GitHub с правом записи в репозиторий каталога).
-pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: &str, description: &str, token: &str, p: &SharedProgress) -> Result<String> {
+pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<&str>, name: &str, author: &str, description: &str, token: &str, p: &SharedProgress) -> Result<String> {
     if !configured() {
         bail!("{}", tr("каталог авторских сборок не настроен в этой версии лаунчера"));
     }
@@ -481,7 +497,7 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         bail!("{}", tr("укажите токен GitHub для публикации в «Настройках»"));
     }
     let name = if name.trim().is_empty() { inst.name.clone() } else { name.trim().to_string() };
-    let id = slug(&name);
+    let id = existing_id.map(str::to_string).unwrap_or_else(|| slug(&name));
     let mut meta = PackMeta {
         id: id.clone(),
         name: name.clone(),
@@ -495,6 +511,8 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         asset_id: 0,
         parts: Vec::new(),
         part_sizes: Vec::new(),
+        publisher: String::new(),
+        is_mine: false,
     };
     let tmp = core.paths.cache_dir().join("packs");
     std::fs::create_dir_all(&tmp)?;
@@ -523,6 +541,11 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
         check(resp).await?
     } else {
         let r = check(existing).await?;
+        let login = current_user_login(c, token).await?;
+        let owner = r["author"]["login"].as_str().unwrap_or_default();
+        if !login.eq_ignore_ascii_case(owner) {
+            bail!("{}", tf!("Сборка «{}» опубликована другим GitHub-пользователем. Обновлять её может только автор.", name));
+        }
         let rid = r["id"].as_u64().unwrap_or(0);
         for a in r["assets"].as_array().cloned().unwrap_or_default() {
             if let Some(aid) = a["id"].as_u64() {
@@ -593,6 +616,33 @@ pub async fn publish_instance(core: &Core, inst: &Instance, name: &str, author: 
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_file(&enc);
     Ok(tf!("Сборка «{}» опубликована (файлов: {}, {} МБ)", name, files, len / 1_000_000))
+}
+
+
+/// Удаляет опубликованную сборку только от имени GitHub-аккаунта, создавшего релиз.
+pub async fn delete_published(c: &reqwest::Client, meta: &PackMeta, token: &str) -> Result<String> {
+    if token.trim().is_empty() {
+        bail!("{}", tr("для удаления своей сборки укажите токен GitHub в настройках"));
+    }
+    let login = current_user_login(c, token).await?;
+    let repo = BUILTIN_REPO.trim();
+    let tag = format!("pack-{}", meta.id);
+    let response = req(c, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"), token).send().await?;
+    if response.status().as_u16() == 404 {
+        bail!("{}", tr("эта публикация уже отсутствует в каталоге"));
+    }
+    let release = check(response).await?;
+    let owner = release["author"]["login"].as_str().unwrap_or_default();
+    if !login.eq_ignore_ascii_case(owner) {
+        bail!("{}", tr("Удалить эту сборку может только GitHub-пользователь, который её опубликовал."));
+    }
+    let release_id = release["id"].as_u64().ok_or_else(|| anyhow!("{}", tr("GitHub не вернул номер публикации")))?;
+    check(req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/{release_id}"), token).send().await?).await?;
+    let tag_response = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/git/refs/tags/{tag}"), token).send().await?;
+    if tag_response.status().as_u16() != 404 {
+        check(tag_response).await?;
+    }
+    Ok(tf!("Публикация «{}» удалена", meta.name))
 }
 
 #[cfg(test)]

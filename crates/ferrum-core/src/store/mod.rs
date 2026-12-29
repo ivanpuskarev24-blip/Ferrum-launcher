@@ -232,6 +232,48 @@ fn safe_world_folder_name(name: &str) -> String {
     if reserved { format!("_{value}") } else { value }
 }
 
+fn copy_world_resourcepacks(world_dir: &Path, game_dir: &Path, world_name: &str) -> Result<usize> {
+    fn copy_tree(src: &Path, base: &Path, dst: &Path, copied: &mut usize) -> Result<()> {
+        let Ok(entries) = std::fs::read_dir(src) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_symlink() { continue; }
+            if kind.is_dir() {
+                copy_tree(&path, base, dst, copied)?;
+            } else if kind.is_file() {
+                let rel = path.strip_prefix(base)?;
+                let target = dst.join(rel);
+                if let Some(parent) = target.parent() { std::fs::create_dir_all(parent)?; }
+                if !target.exists() {
+                    std::fs::copy(&path, &target)?;
+                    *copied += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let target = game_dir.join("resourcepacks");
+    let mut copied = 0;
+    let bundled = world_dir.join("resources.zip");
+    if bundled.is_file() {
+        std::fs::create_dir_all(&target)?;
+        let stem = safe_world_folder_name(world_name);
+        let mut name = format!("{stem}-resources.zip");
+        let mut n = 2;
+        while target.join(&name).exists() { name = format!("{stem}-resources-{n}.zip"); n += 1; }
+        std::fs::copy(bundled, target.join(name))?;
+        copied += 1;
+    }
+    let from = world_dir.join("resourcepacks");
+    if from.is_dir() {
+        std::fs::create_dir_all(&target)?;
+        copy_tree(&from, &from, &target, &mut copied)?;
+    }
+    Ok(copied)
+}
+
 fn safe_world_rel(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let invalid = ['<', '>', ':', '"', '|', '?', '*'];
@@ -340,6 +382,7 @@ pub fn install_world_zip(archive: &Path, saves_dir: &Path, display_name: &str) -
         let _ = std::fs::remove_dir_all(&stage);
         return Err(error.into());
     }
+    if let Some(game_dir) = saves_dir.parent() { copy_world_resourcepacks(&destination, game_dir, display_name)?; }
     Ok(destination)
 }
 
