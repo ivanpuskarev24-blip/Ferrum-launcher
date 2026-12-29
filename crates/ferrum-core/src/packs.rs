@@ -212,6 +212,114 @@ pub fn extract_pack(zip_path: &Path, game_dir: &Path) -> Result<usize> {
     Ok(n)
 }
 
+#[derive(Clone, Debug)]
+struct PackUpdateBackup {
+    dir: PathBuf,
+    replaced: Vec<String>,
+    had_old: Vec<String>,
+}
+
+fn remove_pack_path(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)?;
+    } else {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Применяет архив в отдельной папке и только после успешной распаковки переключает управляемые каталоги.
+/// Резервная папка остаётся до сохранения метаданных экземпляра.
+fn apply_pack_update(zip_path: &Path, game_dir: &Path) -> Result<PackUpdateBackup> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    std::fs::create_dir_all(game_dir)?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let suffix = format!("{}-{nonce}", std::process::id());
+    let stage = game_dir.join(format!(".ferrum-pack-stage-{suffix}"));
+    let backup_dir = game_dir.join(format!(".ferrum-pack-backup-{suffix}"));
+    std::fs::create_dir_all(&stage)?;
+    std::fs::create_dir_all(&backup_dir)?;
+
+    let result: Result<(Vec<String>, Vec<String>)> = (|| {
+        // Любая ошибка архива возникает до изменения рабочей папки.
+        extract_pack(zip_path, &stage)?;
+        let mut replaced = Vec::new();
+        let mut had_old = Vec::new();
+
+        for name in INCLUDE_DIRS {
+            let staged = stage.join(name);
+            // mods синхронизируется целиком, даже если в новой сборке нет ни одного мода.
+            // Остальные каталоги без соответствующей папки в архиве не трогаем.
+            if name != "mods" && !staged.exists() {
+                continue;
+            }
+
+            let target = game_dir.join(name);
+            if target.exists() {
+                std::fs::rename(&target, backup_dir.join(name))?;
+                had_old.push(name.to_string());
+            }
+            replaced.push(name.to_string());
+
+            if staged.exists() {
+                std::fs::rename(&staged, &target)?;
+            } else if name == "mods" {
+                std::fs::create_dir_all(&target)?;
+            }
+        }
+        Ok((replaced, had_old))
+    })();
+
+    match result {
+        Ok((replaced, had_old)) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            Ok(PackUpdateBackup { dir: backup_dir, replaced, had_old })
+        }
+        Err(error) => {
+            let rollback = rollback_pack_update_dirs(game_dir, &backup_dir, &[], &[]);
+            let _ = std::fs::remove_dir_all(&stage);
+            let _ = std::fs::remove_dir_all(&backup_dir);
+            if let Err(rollback_error) = rollback {
+                Err(anyhow!("обновление сборки не удалось: {error}; очистка временных файлов: {rollback_error}"))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn rollback_pack_update_dirs(game_dir: &Path, backup_dir: &Path, replaced: &[String], had_old: &[String]) -> Result<()> {
+    let mut errors = Vec::new();
+    for name in replaced.iter().rev() {
+        let target = game_dir.join(name);
+        if let Err(e) = remove_pack_path(&target) {
+            errors.push(format!("не удалось убрать {}: {e}", target.display()));
+            continue;
+        }
+        if had_old.iter().any(|old| old == name) {
+            let previous = backup_dir.join(name);
+            if let Err(e) = std::fs::rename(&previous, &target) {
+                errors.push(format!("не удалось вернуть {}: {e}", target.display()));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", errors.join("; "))
+    }
+}
+
+fn rollback_pack_update(game_dir: &Path, backup: &PackUpdateBackup) -> Result<()> {
+    rollback_pack_update_dirs(game_dir, &backup.dir, &backup.replaced, &backup.had_old)?;
+    let _ = std::fs::remove_dir_all(&backup.dir);
+    Ok(())
+}
+
 fn read_meta(zip_path: &Path) -> Result<PackMeta> {
     let mut z = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
     let mut s = String::new();
@@ -242,6 +350,20 @@ async fn current_user_login(c: &reqwest::Client, token: &str) -> Result<String> 
     }
     let user = check(req(c, reqwest::Method::GET, "https://api.github.com/user", token).send().await?).await?;
     user["login"].as_str().map(str::to_string).ok_or_else(|| anyhow!("{}", tr("GitHub не сообщил имя пользователя для токена")))
+}
+
+fn is_generation_asset(id: &str, updated: u64, name: &str) -> bool {
+    let prefix = format!("{id}.fpack.{updated}.");
+    name.strip_prefix(&prefix)
+        .is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn is_legacy_pack_asset(id: &str, name: &str) -> bool {
+    if name == format!("{id}.fpack") {
+        return true;
+    }
+    name.strip_prefix(&format!("{id}.fpack."))
+        .is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Список опубликованных сборок.
@@ -277,15 +399,24 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
         let Ok(mut m) = serde_json::from_str::<PackMeta>(body) else { continue };
         m.publisher = r["author"]["login"].as_str().unwrap_or_default().to_string();
         m.is_mine = !login.is_empty() && login.eq_ignore_ascii_case(&m.publisher);
-        // части: «<id>.fpack» (одним файлом) или «<id>.fpack.001», «.002» …
-        let mut assets: Vec<(String, u64, u64)> = r["assets"]
+        // Новые публикации получают отдельное поколение имён. Поэтому незавершённая
+        // загрузка следующей версии не смешивается с файлами текущей рабочей публикации.
+        let all_assets: Vec<(String, u64, u64)> = r["assets"]
             .as_array()
             .cloned()
             .unwrap_or_default()
             .iter()
             .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["id"].as_u64()?, a["size"].as_u64().unwrap_or(0))))
-            .filter(|(n, _, _)| n.contains(".fpack"))
             .collect();
+        let mut assets: Vec<(String, u64, u64)> = all_assets
+            .iter()
+            .filter(|(name, _, _)| is_generation_asset(&m.id, m.updated, name))
+            .cloned()
+            .collect();
+        // Совместимость с релизами, опубликованными старой версией лаунчера.
+        if assets.is_empty() {
+            assets = all_assets.into_iter().filter(|(name, _, _)| is_legacy_pack_asset(&m.id, name)).collect();
+        }
         assets.sort();
         m.size = assets.iter().map(|a| a.2).sum();
         m.parts = assets.iter().map(|a| a.1).collect();
@@ -414,8 +545,8 @@ pub async fn install(core: &Core, meta: &PackMeta, p: &SharedProgress) -> Result
     Ok(inst)
 }
 
-/// Обновляет уже установленную сборку до версии из каталога: моды и конфиги заменяются, миры и настройки игры не трогаются.
-/// Перед заменой делается снимок папки модов (кнопка «Откат модов»).
+/// Обновляет сборку транзакционно: сначала распаковывает новую версию отдельно,
+/// затем переключает папки и сохраняет старые до успешной записи метаданных.
 pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedProgress) -> Result<Instance> {
     if inst.pack_id.as_deref() != Some(meta.id.as_str()) {
         bail!("{}", tr("эта сборка поставлена не из каталога"));
@@ -425,39 +556,53 @@ pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedPro
         let _ = std::fs::remove_file(&zip_path);
         bail!("{}", tr("автор перевёл сборку на другую версию игры или загрузчик — поставьте её заново"));
     }
+
     p.set_label(&tr("Обновление сборки"));
-    let (paths, id) = (core.paths.clone(), inst.id.clone());
+    let paths = core.paths.clone();
+    let id = inst.id.clone();
+    let gd = instance::game_dir(&core.paths, &inst.id);
     let z = zip_path.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let dest = crate::backup::backups_dir(&paths, &format!("mods-{id}"));
-        // без снимка модов обновление не начинаем: иначе при сбое сборку не вернуть
-        let snap = crate::backup::create_backup(&dest, "before-pack-update", &crate::backup::mods_sources(&paths, &id))
-            .map_err(|e| anyhow!("{}", tf!("не удалось сохранить снимок модов, обновление отменено: {}", e)))?;
-        crate::backup::prune(&dest, 5);
-        let gd = instance::game_dir(&paths, &id);
-        for e in std::fs::read_dir(instance::mods_dir(&paths, &id))?.flatten() {
-            let n = e.file_name().to_string_lossy().to_lowercase();
-            if n.ends_with(".jar") || n.ends_with(".jar.disabled") {
-                let _ = std::fs::remove_file(e.path());
-            }
+    let applied = tokio::task::spawn_blocking(move || -> Result<PackUpdateBackup> {
+        let sources = crate::backup::mods_sources(&paths, &id);
+        if sources.iter().any(|(_, path)| path.is_dir()) {
+            let dest = crate::backup::backups_dir(&paths, &format!("mods-{id}"));
+            crate::backup::create_backup(&dest, "before-pack-update", &sources)
+                .map_err(|e| anyhow!("{}", tf!("не удалось сохранить снимок модов, обновление отменено: {}", e)))?;
+            crate::backup::prune(&dest, 5);
         }
-        if let Err(e) = extract_pack(&z, &gd) {
-            // откат: возвращаем моды из снимка
-            let safety = crate::backup::backups_dir(&paths, &format!("safety-{id}"));
-            let rb = crate::backup::restore_backup(&snap.path, &crate::backup::instance_root(&paths, &id), &safety, &crate::backup::mods_sources(&paths, &id));
-            return Err(match rb {
-                Ok(()) => anyhow!("{}", tf!("обновление не удалось, моды возвращены: {}", e)),
-                Err(r) => anyhow!("{}", tf!("обновление не удалось ({}), и откат тоже: {}", e, r)),
-            });
+        apply_pack_update(&z, &gd)
+    }).await;
+
+    let backup = match applied {
+        Ok(Ok(backup)) => backup,
+        Ok(Err(error)) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(error);
         }
-        Ok(())
-    })
-    .await??;
+        Err(error) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(error.into());
+        }
+    };
+
+    let mut updated = inst.clone();
+    updated.pack_updated = meta.updated;
+    if let Err(error) = instance::save(&core.paths, &updated) {
+        let gd_restore = gd.clone();
+        let backup_restore = backup.clone();
+        let rollback = tokio::task::spawn_blocking(move || rollback_pack_update(&gd_restore, &backup_restore)).await;
+        let _ = std::fs::remove_file(&zip_path);
+        return match rollback {
+            Ok(Ok(())) => Err(anyhow!("метаданные экземпляра не сохранились; файлы сборки восстановлены: {error}")),
+            Ok(Err(restore_error)) => Err(anyhow!("метаданные не сохранились ({error}); откат файлов не завершён: {restore_error}")),
+            Err(join_error) => Err(anyhow!("метаданные не сохранились ({error}); задача отката прервана: {join_error}")),
+        };
+    }
+
+    // До этой точки предыдущие папки оставались доступными для отката.
+    let _ = std::fs::remove_dir_all(&backup.dir);
     let _ = std::fs::remove_file(&zip_path);
-    let mut inst = inst.clone();
-    inst.pack_updated = meta.updated;
-    instance::save(&core.paths, &inst)?;
-    Ok(inst)
+    Ok(updated)
 }
 
 fn slug(name: &str) -> String {
@@ -468,7 +613,7 @@ fn slug(name: &str) -> String {
 
 async fn create_release(c: &reqwest::Client, repo: &str, token: &str, tag: &str, name: &str, body: &str) -> Result<reqwest::Response> {
     Ok(req(c, reqwest::Method::POST, &format!("https://api.github.com/repos/{repo}/releases"), token)
-        .json(&serde_json::json!({"tag_name": tag, "name": name, "body": body, "draft": false, "prerelease": false}))
+        .json(&serde_json::json!({"tag_name": tag, "name": name, "body": body, "draft": true, "prerelease": false}))
         .send()
         .await?)
 }
@@ -528,17 +673,18 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
 
     let repo = BUILTIN_REPO.trim();
     let tag = format!("pack-{id}");
-    let body = serde_json::to_string(&meta)?;
     let c = &core.http;
     let existing = req(c, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"), token).send().await?;
-    let rel: Value = if existing.status().as_u16() == 404 {
+
+    let (rel, old_asset_ids) = if existing.status().as_u16() == 404 {
+        // Первый релиз остаётся черновиком, пока все части не будут загружены.
+        let body = serde_json::to_string(&meta)?;
         let mut resp = create_release(c, repo, token, &tag, &name, &body).await?;
         if resp.status().as_u16() == 422 {
-            // репозиторий пуст: у него нет ни одного коммита, и релизу не на что опереться — создаём первый файл сами
             init_repo(c, repo, token).await?;
             resp = create_release(c, repo, token, &tag, &name, &body).await?;
         }
-        check(resp).await?
+        (check(resp).await?, Vec::new())
     } else {
         let r = check(existing).await?;
         let login = current_user_login(c, token).await?;
@@ -546,36 +692,41 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
         if !login.eq_ignore_ascii_case(owner) {
             bail!("{}", tf!("Сборка «{}» опубликована другим GitHub-пользователем. Обновлять её может только автор.", name));
         }
-        let rid = r["id"].as_u64().unwrap_or(0);
-        for a in r["assets"].as_array().cloned().unwrap_or_default() {
-            if let Some(aid) = a["id"].as_u64() {
-                let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
-            }
+
+        // Разные поколения не должны иметь одинаковые имена, даже при двух публикациях за одну секунду.
+        if let Some(previous) = r["body"].as_str().and_then(|b| serde_json::from_str::<PackMeta>(b).ok()) {
+            meta.updated = meta.updated.max(previous.updated.saturating_add(1));
         }
-        check(
-            req(c, reqwest::Method::PATCH, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token)
-                .json(&serde_json::json!({"name": name, "body": body}))
-                .send()
-                .await?,
-        )
-        .await?
+        let old_ids = r["assets"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a["name"].as_str().is_some_and(|n| n.contains(".fpack")))
+            .filter_map(|a| a["id"].as_u64())
+            .collect::<Vec<_>>();
+        (r, old_ids)
     };
+
     let rid = rel["id"].as_u64().ok_or_else(|| anyhow!("{}", tr("GitHub не вернул номер релиза")))?;
     let up_client = crate::http::build_upload_client(&core.config.proxy_url).unwrap_or_else(|_| core.http.clone());
     let nparts = ((len + PART_SIZE - 1) / PART_SIZE).max(1);
+    let mut uploaded: Vec<(String, u64)> = Vec::new();
+
     for n in 0..nparts {
         let (off, plen) = (n * PART_SIZE, PART_SIZE.min(len - n * PART_SIZE));
-        let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={id}.fpack.{:03}", n + 1);
+        let asset_name = format!("{id}.fpack.{}.{:03}", meta.updated, n + 1);
+        let up = format!("https://uploads.github.com/repos/{repo}/releases/{rid}/assets?name={asset_name}");
         let mut last_err = None;
         for attempt in 1..=5u32 {
             p.set_label(&tf!("Загрузка сборки «{}»: часть {} из {} (попытка {})", name, n + 1, nparts, attempt));
             if attempt > 1 {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                // от прошлой попытки мог остаться недогруженный файл этой части
+                // Удаляем только недогруженную часть текущего поколения, не старую рабочую публикацию.
                 if let Ok(v) = req(&up_client, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token).send().await {
                     if let Ok(r) = check(v).await {
                         for a in r["assets"].as_array().cloned().unwrap_or_default() {
-                            if a["name"].as_str() == Some(&format!("{id}.fpack.{:03}", n + 1)) {
+                            if a["name"].as_str() == Some(&asset_name) {
                                 if let Some(aid) = a["id"].as_u64() {
                                     let _ = req(&up_client, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
                                 }
@@ -584,6 +735,7 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
                     }
                 }
             }
+
             let buf = {
                 use std::io::{Seek, SeekFrom};
                 let mut f = std::fs::File::open(&enc)?;
@@ -600,9 +752,13 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
                 .await;
             match sent {
                 Ok(resp) => match check(resp).await {
-                    Ok(_) => {
-                        last_err = None;
-                        break;
+                    Ok(asset) => {
+                        if let Some(aid) = asset["id"].as_u64() {
+                            uploaded.push((asset_name.clone(), aid));
+                            last_err = None;
+                            break;
+                        }
+                        last_err = Some(anyhow!("GitHub не вернул ID загруженной части"));
                     }
                     Err(e) => last_err = Some(e),
                 },
@@ -610,8 +766,31 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
             }
         }
         if let Some(e) = last_err {
-            return Err(e.context(tr("загрузка на GitHub не удалась (медленная сеть? включите прокси в «Настройках» → «Сеть и скорость загрузки»)")));
+            return Err(e.context(tr("загрузка на GitHub не удалась; предыдущая опубликованная версия сохранена")));
         }
+    }
+
+    // Только после загрузки всех частей меняем описание релиза на новое поколение.
+    meta.size = len;
+    meta.asset_id = uploaded.first().map(|(_, asset_id)| *asset_id).unwrap_or(0);
+    meta.parts = uploaded.iter().map(|(_, asset_id)| *asset_id).collect();
+    meta.part_sizes = (0..nparts).map(|n| PART_SIZE.min(len - n * PART_SIZE)).collect();
+    let body = serde_json::to_string(&meta)?;
+    let patched = req(c, reqwest::Method::PATCH, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token)
+        .json(&serde_json::json!({"name": name, "body": body, "draft": false}))
+        .send()
+        .await?;
+    if let Err(error) = check(patched).await {
+        // Старый body всё ещё указывает на старые активы; убираем только новые, если публикация не переключилась.
+        for (_, aid) in &uploaded {
+            let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+        }
+        return Err(error.context(tr("не удалось переключить публикацию; предыдущая версия оставлена без изменений")));
+    }
+
+    // Теперь метаданные уже указывают на новое поколение — старые части больше не нужны.
+    for aid in old_asset_ids {
+        let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
     }
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_file(&enc);
@@ -691,5 +870,53 @@ mod tests {
     fn slug_is_safe() {
         assert_eq!(slug("Мой Pack №1!"), "мой-pack-1");
         assert_eq!(slug("***"), "pack");
+    }
+
+    #[test]
+    fn release_assets_are_isolated_by_generation() {
+        assert!(is_generation_asset("my-pack", 123, "my-pack.fpack.123.001"));
+        assert!(!is_generation_asset("my-pack", 123, "my-pack.fpack.122.001"));
+        assert!(!is_generation_asset("my-pack", 123, "my-pack.fpack.123.002.extra"));
+        assert!(is_legacy_pack_asset("my-pack", "my-pack.fpack.001"));
+        assert!(is_legacy_pack_asset("my-pack", "my-pack.fpack"));
+        assert!(!is_legacy_pack_asset("my-pack", "my-pack.fpack.123.001"));
+    }
+
+    #[test]
+    fn pack_update_can_be_rolled_back_without_touching_worlds() {
+        use std::io::Write;
+        let base = std::env::temp_dir().join(format!("ferrum-pack-transaction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let game = base.join("game");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::create_dir_all(game.join("config")).unwrap();
+        std::fs::create_dir_all(game.join("saves/world")).unwrap();
+        std::fs::write(game.join("mods/old.jar"), b"old-mod").unwrap();
+        std::fs::write(game.join("config/old.cfg"), b"old-config").unwrap();
+        std::fs::write(game.join("saves/world/level.dat"), b"world").unwrap();
+
+        let archive = base.join("new.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("mods/new.jar", opts).unwrap();
+        zip.write_all(b"new-mod").unwrap();
+        zip.start_file("config/new.cfg", opts).unwrap();
+        zip.write_all(b"new-config").unwrap();
+        zip.finish().unwrap();
+
+        let backup = apply_pack_update(&archive, &game).unwrap();
+        assert!(game.join("mods/new.jar").exists());
+        assert!(!game.join("mods/old.jar").exists());
+        assert!(game.join("config/new.cfg").exists());
+        assert!(!game.join("config/old.cfg").exists());
+        assert_eq!(std::fs::read(game.join("saves/world/level.dat")).unwrap(), b"world");
+
+        rollback_pack_update(&game, &backup).unwrap();
+        assert!(game.join("mods/old.jar").exists());
+        assert!(!game.join("mods/new.jar").exists());
+        assert!(game.join("config/old.cfg").exists());
+        assert!(!game.join("config/new.cfg").exists());
+        assert_eq!(std::fs::read(game.join("saves/world/level.dat")).unwrap(), b"world");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
