@@ -74,12 +74,13 @@ pub async fn install_loader(
     mc: &str,
     loader_version: &str,
     progress: &SharedProgress,
+    download_concurrency: usize,
 ) -> Result<String> {
     match loader {
         Loader::Vanilla => Ok(mc.to_string()),
         Loader::Fabric | Loader::Quilt => fabric::install(paths, c, loader, mc, loader_version).await,
         Loader::Forge | Loader::NeoForge => {
-            forge::install(paths, c, manifest, java, loader, mc, loader_version, progress).await
+            forge::install(paths, c, manifest, java, loader, mc, loader_version, progress, download_concurrency).await
         }
     }
 }
