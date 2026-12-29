@@ -804,6 +804,39 @@ mod tests {
     }
 
     #[test]
+    fn copies_map_resourcepacks_into_instance_resourcepacks() {
+        let root = std::env::temp_dir().join(format!("ferrum-world-resources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let world = root.join("saves/Map");
+        let game = root.join("instance");
+        std::fs::create_dir_all(world.join("resourcepacks/custom/assets/example")).unwrap();
+        std::fs::write(world.join("resources.zip"), b"bundled-world-pack").unwrap();
+        std::fs::write(world.join("resourcepacks/custom/pack.mcmeta"), b"{\"pack\":{}}").unwrap();
+        std::fs::write(world.join("resourcepacks/custom/assets/example/test.txt"), b"asset").unwrap();
+
+        let copied = copy_world_resourcepacks(&world, &game, "Adventure Map").unwrap();
+        assert_eq!(copied, 3);
+        assert!(game.join("resourcepacks/Adventure-Map-resources.zip").is_file());
+        assert_eq!(
+            std::fs::read(game.join("resourcepacks/custom/pack.mcmeta")).unwrap(),
+            b"{\"pack\":{}}"
+        );
+        assert_eq!(
+            std::fs::read(game.join("resourcepacks/custom/assets/example/test.txt")).unwrap(),
+            b"asset"
+        );
+
+        // Повторная установка не должна перезаписывать файлы пользователя.
+        std::fs::write(game.join("resourcepacks/custom/pack.mcmeta"), b"user-customized").unwrap();
+        assert_eq!(copy_world_resourcepacks(&world, &game, "Adventure Map").unwrap(), 1);
+        assert_eq!(
+            std::fs::read(game.join("resourcepacks/custom/pack.mcmeta")).unwrap(),
+            b"user-customized"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn best_prefers_release() {
         let v = vec![f(2, "beta-new"), f(1, "rel"), f(1, "rel-old")];
         assert_eq!(best_file(&v).unwrap().file_name, "rel");

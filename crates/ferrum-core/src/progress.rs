@@ -147,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn discovers_unknown_download_size_without_overwriting_known_totals() {
+        let p = Progress::new();
+        p.set_total_if_empty(1234);
+        assert_eq!(p.snapshot().bytes_total, 1234);
+        p.add_total(500);
+        p.set_total_if_empty(9999);
+        assert_eq!(p.snapshot().bytes_total, 1734);
+    }
+
+    #[test]
     fn fraction_uses_the_smaller_estimate() {
         let p = Progress::new();
         assert!(p.snapshot().indeterminate);
