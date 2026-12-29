@@ -116,6 +116,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.background_image)
                     .hint_text(tr("Полный путь к PNG, JPG или WebP"))
                     .desired_width(360.0));
+                ui.weak(tr("Можно также перетащить изображение на окно лаунчера, находясь в этой вкладке."));
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(tr("Применить фон")).clicked() { background_apply = true; }
                     if ui.button(tr("Сбросить фон")).clicked() { background_reset = true; background_apply = true; }

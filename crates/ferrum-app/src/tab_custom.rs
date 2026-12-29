@@ -170,11 +170,19 @@ impl App {
         }
         for path in paths {
             if is_image_path(&path) {
-                if let Some(id) = self.sel_inst.clone() {
+                if self.tab == Tab::Settings {
+                    self.cfg_draft.background_image = path.to_string_lossy().to_string();
+                    self.background_texture = load_background_texture(ctx, &self.cfg_draft.background_image);
+                    self.status = if self.background_texture.is_some() {
+                        tr("Фон применён. Нажмите «Сохранить» в настройках, чтобы он остался после перезапуска.").to_string()
+                    } else {
+                        tr("Не удалось загрузить изображение фона. Проверьте формат и размер файла.").to_string()
+                    };
+                } else if let Some(id) = self.sel_inst.clone() {
                     self.tab = Tab::Play;
                     self.set_instance_icon(&id, &path);
                 } else {
-                    self.status = tr("Сначала создайте или выберите сборку, потом перетащите картинку");
+                    self.status = tr("Сначала выберите сборку или откройте «Настройки», чтобы задать фоновое изображение").to_string();
                 }
                 break;
             }
