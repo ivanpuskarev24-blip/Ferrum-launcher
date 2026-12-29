@@ -434,14 +434,30 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
     let l = src.to_string_lossy().to_lowercase();
     if l.ends_with(".7z") {
         p.set_label(&tr("Распаковка 7z (для этого формата процент недоступен)"));
-        sevenz_rust2::decompress_file_with_limits(
-            src,
-            dst,
-            sevenz_rust2::ExtractLimits::new()
-                .max_total_size(modpack::MAX_UNPACK_BYTES)
-                .max_entries(modpack::MAX_UNPACK_FILES)
-                .max_memory_kb(256 * 1024),
-        )
+        let mut remaining = modpack::MAX_UNPACK_BYTES;
+        let mut file_count = 0usize;
+        sevenz_rust2::decompress_file_with_extract_fn(src, dst, |entry, reader, path| {
+            if !entry.is_directory() {
+                file_count = file_count.saturating_add(1);
+                if file_count > modpack::MAX_UNPACK_FILES {
+                    return Err(sevenz_rust2::Error::other("в архиве слишком много файлов"));
+                }
+                if entry.size > remaining {
+                    return Err(sevenz_rust2::Error::other("архив слишком большой после распаковки"));
+                }
+                remaining -= entry.size;
+            }
+
+            // Ограничиваем чтение размером, объявленным в заголовке, и проверяем,
+            // что поток действительно отдал весь ожидаемый объём.
+            let expected = entry.size;
+            let mut limited = reader.take(expected);
+            let result = sevenz_rust2::default_entry_extract_fn(entry, &mut limited, path)?;
+            if !entry.is_directory() && limited.limit() != 0 {
+                return Err(sevenz_rust2::Error::other("часть файла 7z оказалась короче заявленного размера"));
+            }
+            Ok(result)
+        })
         .map_err(|e| anyhow!("{}", tf!("не удалось распаковать 7z: {}", e)))?;
     } else if l.ends_with(".rar") {
         p.set_label(&tr("Распаковка RAR"));
