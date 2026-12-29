@@ -677,7 +677,7 @@ mod tests {
         std::fs::write(gd.join("mods/a.jar"), b"jar").unwrap();
         std::fs::write(gd.join("mods/b.jar.disabled"), b"x").unwrap();
         std::fs::write(gd.join("saves/w/level.dat"), b"x").unwrap();
-        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0, parts: vec![], part_sizes: vec![] };
+        let meta = PackMeta { id: "t".into(), name: "T".into(), author: "a".into(), description: String::new(), mc_version: "1.20.1".into(), loader: Loader::Fabric, loader_version: None, updated: 1, size: 0, asset_id: 0, parts: vec![], part_sizes: vec![], publisher: String::new(), is_mine: false };
         let zip_path = base.join("p.zip");
         assert_eq!(export_instance(&paths, &inst, &meta, &zip_path).unwrap(), 1);
         assert_eq!(read_meta(&zip_path).unwrap().mc_version, "1.20.1");
