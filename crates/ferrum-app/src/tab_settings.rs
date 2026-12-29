@@ -6,7 +6,7 @@ use eframe::egui;
 /// Сворачиваемый раздел настроек в рамке.
 fn section(ui: &mut egui::Ui, id: &str, title: impl Into<String>, open: bool, body: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width().min(640.0));
+        ui.set_width(ui.available_width().min(920.0));
         egui::CollapsingHeader::new(egui::RichText::new(title.into()).strong()).id_salt(id).default_open(open).show(ui, |ui| {
             egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]).show(ui, body);
         });
