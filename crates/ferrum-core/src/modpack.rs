@@ -274,10 +274,11 @@ pub fn has_standard_manifest(archive: &Path) -> Result<bool> {
         .with_context(|| tf!("не удалось открыть {}", archive.display()))?;
     let zip = zip::ZipArchive::new(std::io::BufReader::new(file))
         .with_context(|| tr("файл не является zip-архивом"))?;
-    Ok(zip
+    let found = zip
         .file_names()
         .filter_map(Result::ok)
-        .any(|name| name == "modrinth.index.json" || name == "manifest.json"))
+        .any(|name| name == "modrinth.index.json" || name == "manifest.json");
+    Ok(found)
 }
 
 /// Определяет формат архива и читает его описание (файлы CurseForge ещё не разрешены).

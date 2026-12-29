@@ -85,11 +85,20 @@ pub async fn install_loader(
     progress: &SharedProgress,
     download_concurrency: usize,
 ) -> Result<String> {
+    if loader == Loader::Vanilla {
+        return Ok(mc.to_string());
+    }
+
+    // Центральная проверка защищает все пути установки: интерфейс, импорт сборок
+    // и серверные профили не смогут передать случайную/несовместимую версию.
+    let available = list_loader_versions(c, loader, mc).await?;
+    let resolved = crate::modpack::resolve_loader_version(&available, loader_version, loader, mc)?;
+
     match loader {
         Loader::Vanilla => Ok(mc.to_string()),
-        Loader::Fabric | Loader::Quilt => fabric::install(paths, c, loader, mc, loader_version).await,
+        Loader::Fabric | Loader::Quilt => fabric::install(paths, c, loader, mc, &resolved).await,
         Loader::Forge | Loader::NeoForge => {
-            forge::install(paths, c, manifest, java, loader, mc, loader_version, progress, download_concurrency).await
+            forge::install(paths, c, manifest, java, loader, mc, &resolved, progress, download_concurrency).await
         }
     }
 }

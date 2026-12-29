@@ -220,15 +220,27 @@ pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<Down
             }
             let Some(rel) = crate::modpack::safe_rel(path) else { continue };
             let dest = libs_dir.join(&rel);
-            if seen.insert(rel) && !dest.exists() {
-                jobs.push(DownloadJob {
-                    urls: vec![url.to_string()],
-                    dest,
-                    sha1: Some(sha1.to_string()),
-                    size: a["size"].as_u64().unwrap_or(0),
-                    curseforge_key: None,
-                });
+            if !seen.insert(rel) {
+                continue;
             }
+            let cached_ok = dest.is_file()
+                && a["size"].as_u64().map(|size| {
+                    std::fs::metadata(&dest).is_ok_and(|metadata| metadata.len() == size)
+                }).unwrap_or(true)
+                && http::file_sha1(&dest).is_ok_and(|got| got.eq_ignore_ascii_case(sha1));
+            if cached_ok {
+                continue;
+            }
+            if dest.exists() {
+                let _ = std::fs::remove_file(&dest);
+            }
+            jobs.push(DownloadJob {
+                urls: vec![url.to_string()],
+                dest,
+                sha1: Some(sha1.to_string()),
+                size: a["size"].as_u64().unwrap_or(0),
+                curseforge_key: None,
+            });
         }
     }
     jobs
@@ -238,9 +250,13 @@ pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<Down
 pub fn is_valid_jar(path: &Path) -> bool {
     let Ok(file) = std::fs::File::open(path) else { return false };
     let Ok(mut zip) = zip::ZipArchive::new(std::io::BufReader::new(file)) else { return false };
-    let Ok(mut manifest) = zip.by_name("META-INF/MANIFEST.MF") else { return false };
-    let mut bytes = Vec::new();
-    manifest.read_to_end(&mut bytes).is_ok() && !bytes.is_empty()
+    for index in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(index) else { return false };
+        if !entry.is_dir() {
+            return std::io::copy(&mut entry, &mut std::io::sink()).is_ok();
+        }
+    }
+    false
 }
 
 /// Качает JAR с проверкой SHA-1 (если Maven его предоставляет) и проверкой структуры архива.
@@ -396,8 +412,12 @@ pub async fn install(
 
     if loader == Loader::Forge && is_legacy(mc) && has_legacy_version_info(&installer)? {
         let (p, i) = (paths.clone(), installer.clone());
-        let mc = mc.to_string();
-        return tokio::task::spawn_blocking(move || install_legacy(&p, &i, &mc)).await?;
+        let mc_owned = mc.to_string();
+        let id = tokio::task::spawn_blocking(move || install_legacy(&p, &i, &mc_owned)).await??;
+        if find_existing(paths, loader, mc, lv).as_deref() == Some(id.as_str()) {
+            return Ok(id);
+        }
+        bail!("старый установщик Forge завершился, но его профиль или библиотека не прошли проверку");
     }
 
     progress.set_label(&crate::i18n::tr("Подготовка Minecraft для установщика"));
@@ -420,6 +440,19 @@ pub async fn install(
         .await
         .map_err(|_| anyhow!("{}", crate::tf!("установщик {} завис (15 минут)", loader.label())))?
         .with_context(|| crate::tf!("не удалось запустить Java: {}", java.display()))?;
+    if !out.status.success() {
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let tail: Vec<&str> = text.lines().rev().take(15).collect();
+        bail!(
+            "{}",
+            crate::tf!(
+                "установщик {} завершился с ошибкой (код {}):\n{}",
+                loader.label(),
+                format!("{:?}", out.status.code()),
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            )
+        );
+    }
     if let Some(id) = find_existing(paths, loader, mc, lv) {
         return Ok(id);
     }
@@ -428,7 +461,7 @@ pub async fn install(
     bail!(
         "{}",
         crate::tf!(
-            "установщик {} завершился без результата (код {}):\n{}",
+            "установщик {} завершился без корректного профиля и библиотеки (код {}):\n{}",
             loader.label(),
             format!("{:?}", out.status.code()),
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
@@ -516,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn jar_validation_requires_a_readable_manifest() {
+    fn jar_validation_requires_a_readable_zip_entry() {
         let dir = std::env::temp_dir().join(format!("ferrum-jar-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -530,6 +563,12 @@ mod tests {
         archive.write_all(b"Manifest-Version: 1.0\n").unwrap();
         archive.finish().unwrap();
         assert!(is_valid_jar(&good));
+        let without_manifest = dir.join("without-manifest.jar");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&without_manifest).unwrap());
+        archive.start_file("example/Loader.class", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"bytecode").unwrap();
+        archive.finish().unwrap();
+        assert!(is_valid_jar(&without_manifest));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -591,14 +630,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ferrum-test-installer-libs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("libs/have")).unwrap();
-        std::fs::write(dir.join("libs/have/x.jar"), b"x").unwrap();
+        std::fs::write(dir.join("libs/have/x.jar"), b"abc").unwrap();
+        std::fs::create_dir_all(dir.join("libs/stale")).unwrap();
+        std::fs::write(dir.join("libs/stale/stale.jar"), b"bad").unwrap();
         let installer = dir.join("installer.jar");
         {
-            let lib = |path: &str, url: &str| format!(r#"{{"name":"n","downloads":{{"artifact":{{"path":"{path}","url":"{url}","sha1":"ab","size":3}}}}}}"#);
+            let sha = "a9993e364706816aba3e25717850c26c9cd0d89d";
+            let lib = |path: &str, url: &str| format!(r#"{{"name":"n","downloads":{{"artifact":{{"path":"{path}","url":"{url}","sha1":"{sha}","size":3}}}}}}"#);
             let mut z = zip::ZipWriter::new(std::fs::File::create(&installer).unwrap());
             let opts = zip::write::SimpleFileOptions::default();
             z.start_file("install_profile.json", opts).unwrap();
-            let a = [lib("a/a.jar", "https://maven.example/a.jar"), lib("embedded.jar", ""), lib("../evil.jar", "https://maven.example/e"), lib("have/x.jar", "https://maven.example/x")];
+            let a = [lib("a/a.jar", "https://maven.example/a.jar"), lib("embedded.jar", ""), lib("../evil.jar", "https://maven.example/e"), lib("have/x.jar", "https://maven.example/x"), lib("stale/stale.jar", "https://maven.example/stale.jar")];
             z.write_all(format!(r#"{{"libraries":[{}]}}"#, a.join(",")).as_bytes()).unwrap();
             z.start_file("version.json", opts).unwrap();
             let b = [lib("a/a.jar", "https://maven.example/a.jar"), lib("b/b.jar", "https://maven.example/b.jar")];
@@ -607,7 +649,7 @@ mod tests {
         }
         let jobs = installer_libraries(&installer, &dir.join("libs"));
         let names: Vec<_> = jobs.iter().map(|j| j.dest.strip_prefix(dir.join("libs")).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(names, ["a/a.jar", "b/b.jar"]);
+        assert_eq!(names, ["a/a.jar", "b/b.jar", "stale/stale.jar"]);
         assert_eq!(jobs[0].size, 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
