@@ -17,7 +17,6 @@ impl App {
     }
 
     pub fn ui_packs(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Сборки авторов"));
         if !packs::configured() {
             ui.colored_label(theme::WARN, tr("Каталог авторских сборок не настроен в этой версии лаунчера."));
             return;
