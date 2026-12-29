@@ -810,11 +810,10 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
         for url in &order {
             let attempt = crate::progress::Progress::child(progress);
             let fut = try_download(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref());
-            // Если есть альтернативные источники, ни один из них не должен бесконечно
-            // удерживать загрузку после устойчивого падения скорости. Медленный адрес
-            // при необходимости будет проверен отдельно, когда альтернативы не помогли.
-            let patient = order.len() == 1;
-            let res = if patient { fut.await } else { unless_stalled(fut, &attempt, job.size).await };
+            // Контролируем скорость и для единственной ссылки: именно так скачиваются
+            // многие файлы Modrinth/CurseForge без зеркала. После нескольких переподключений
+            // ниже остаётся одна терпеливая попытка, если источник всё же живой.
+            let res = unless_stalled(fut, &attempt, job.size).await;
             match res.and_then(|()| check_size(job)) {
                 Ok(()) => {
                     note_host_ok(url, attempt.done_bytes());
@@ -839,8 +838,9 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
         }
         tokio::time::sleep(Duration::from_millis(500 * (round as u64 + 1))).await;
     }
-    // Очень медленный, но живой адрес: если остальные не помогли, дожидаемся его без ограничения по скорости.
-    if let Some(url) = stalled.filter(|_| list.len() > 1) {
+    // Очень медленный, но живой адрес: после нескольких быстрых переподключений даём ему
+    // последнюю возможность завершить файл. Это особенно важно, когда альтернативной ссылки нет.
+    if let Some(url) = stalled {
         let attempt = crate::progress::Progress::child(progress);
         match try_download(c, &url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref()).await.and_then(|()| check_size(job)) {
             Ok(()) => return Ok(()),
