@@ -81,6 +81,13 @@ impl App {
         let mut appearance_changed = false;
         let mut background_apply = false;
         let mut background_reset = false;
+        let mut background_color_apply = false;
+        let mut background_color = crate::theme::parse_color(&self.cfg_draft.background_color)
+            .unwrap_or_else(|| if self.cfg_draft.theme_mode == "light" {
+                egui::Color32::from_rgb(235, 239, 246)
+            } else {
+                egui::Color32::from_rgb(24, 29, 39)
+            });
         section(ui, "appearance", tr("Внешний вид"), true, |ui| {
             ui.label(tr("Тема"));
             ui.horizontal(|ui| {
@@ -116,11 +123,34 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.cfg_draft.background_image)
                     .hint_text(tr("Полный путь к PNG, JPG или WebP"))
                     .desired_width(360.0));
-                ui.weak(tr("Можно также перетащить изображение на окно лаунчера, находясь в этой вкладке."));
+                ui.weak(tr("Можно перетащить изображение на окно лаунчера или указать путь."));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button(tr("Применить фон")).clicked() { background_apply = true; }
+                    if ui.button(tr("Применить изображение")).clicked() { background_apply = true; }
                     if ui.button(tr("Сбросить фон")).clicked() { background_reset = true; background_apply = true; }
                 });
+                ui.add_space(8.0);
+                ui.label(tr("Однотонный цвет фона"));
+                ui.horizontal_wrapped(|ui| {
+                    for hex in ["#171D29", "#233149", "#29213B", "#18362F", "#3A222C", "#E9EDF4"] {
+                        let color = crate::theme::parse_color(hex).unwrap();
+                        let selected = self.cfg_draft.background_color.eq_ignore_ascii_case(hex)
+                            && self.cfg_draft.background_image.trim().is_empty();
+                        let button = egui::Button::new(if selected { "●" } else { " " })
+                            .fill(color)
+                            .stroke(if selected { egui::Stroke::new(2.0, crate::theme::accent()) } else { ui.visuals().widgets.noninteractive.bg_stroke })
+                            .min_size(egui::vec2(30.0, 25.0));
+                        if ui.add(button).on_hover_text(hex).clicked() {
+                            background_color = color;
+                            background_color_apply = true;
+                        }
+                    }
+                    if ui.color_edit_button_srgba(&mut background_color).changed() {
+                        background_color_apply = true;
+                    }
+                });
+                if ui.button(tr("Применить цвет")).clicked() {
+                    background_color_apply = true;
+                }
             });
             ui.end_row();
 
@@ -136,14 +166,35 @@ impl App {
             crate::theme::apply(ui.ctx(), &self.cfg_draft);
         }
         if background_apply {
-            if background_reset { self.cfg_draft.background_image.clear(); }
-            self.background_texture = crate::app::load_background_texture(ui.ctx(), &self.cfg_draft.background_image);
-            if !self.cfg_draft.background_image.trim().is_empty() && self.background_texture.is_none() {
-                self.status = tr("Не удалось загрузить фон. Проверьте путь, формат и размер файла (до 25 МБ).").to_string();
+            if background_reset {
+                self.cfg_draft.background_image.clear();
+                self.cfg_draft.background_color.clear();
+                self.core.config.background_image.clear();
+                self.core.config.background_color.clear();
+                self.background_texture = None;
+            } else {
+                let next_texture = crate::app::load_background_texture(ui.ctx(), &self.cfg_draft.background_image);
+                if self.cfg_draft.background_image.trim().is_empty() {
+                    self.background_texture = None;
+                } else if let Some(texture) = next_texture {
+                    self.background_texture = Some(texture);
+                    self.cfg_draft.background_color.clear();
+                    self.core.config.background_color.clear();
+                } else {
+                    self.status = tr("Не удалось загрузить фон. Проверьте путь, формат и размер файла (до 25 МБ).").to_string();
+                }
             }
             ui.ctx().request_repaint();
         }
-        ui.small(tr("Для фона укажите путь к изображению и нажмите «Применить фон». Изменения сохраните кнопкой внизу страницы."));
+        if background_color_apply {
+            self.cfg_draft.background_image.clear();
+            self.cfg_draft.background_color = crate::theme::color_to_hex(background_color);
+            self.core.config.background_image.clear();
+            self.core.config.background_color = self.cfg_draft.background_color.clone();
+            self.background_texture = None;
+            ui.ctx().request_repaint();
+        }
+        ui.small(tr("Можно выбрать изображение или однотонный цвет. После применения нажмите «Сохранить» внизу страницы."));
 
         section(ui, "general", tr("Основное"), true, |ui| {
             ui.label("Язык интерфейса / Language");
