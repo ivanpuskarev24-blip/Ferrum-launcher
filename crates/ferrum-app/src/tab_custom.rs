@@ -168,6 +168,31 @@ impl App {
             }
             return;
         }
+        if self.tab == Tab::Store && self.store_kind == ferrum_core::store::ProjectKind::World {
+            if let Some(archive) = paths.iter().find(|path| {
+                path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            }).cloned() {
+                let saves = match self.store_target.as_ref() {
+                    Some(StoreTarget::Instance(_)) => self.store_drop_dir().map(|(dir, _)| dir),
+                    _ => None,
+                };
+                let Some(saves) = saves else {
+                    self.status = tr("Для импорта карты выберите сборку в магазине карт.").to_string();
+                    return;
+                };
+                let name = archive.file_stem().and_then(|s| s.to_str()).unwrap_or("Карта").to_string();
+                self.begin(tf!("Импорт карты «{}»", name));
+                let (n, name) = (self.notifier(), name);
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || ferrum_core::store::install_world_zip(&archive, &saves, &name))
+                        .await
+                        .map_err(|e| format!("{e:#}"))
+                        .and_then(|result| result.map(|path| tf!("Карта установлена: {}", path.display())).map_err(|e| format!("{e:#}")));
+                    n.send(Msg::TaskFinished(res));
+                });
+                return;
+            }
+        }
         for path in paths {
             if is_image_path(&path) {
                 if self.tab == Tab::Settings {

@@ -885,7 +885,11 @@ impl App {
             ui.small(tf!("Ставить в: {}", self.target_label()));
         }
         if !d.project.allow_distribution {
-            ui.colored_label(theme::WARN, tr("Автор запретил установку из лаунчеров: скачайте файл на сайте и перетащите .jar в окно лаунчера."));
+            ui.colored_label(theme::WARN, if d.kind == ProjectKind::World {
+                tr("Автор запретил автоматическую загрузку карты: скачайте ZIP на странице проекта и перетащите его в окно Ferrum при открытой вкладке «Карты».")
+            } else {
+                tr("Автор запретил установку из лаунчеров: скачайте файл на сайте и перетащите .jar в окно лаунчера.")
+            });
         }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut d.tab, 0, tr("Описание"));
