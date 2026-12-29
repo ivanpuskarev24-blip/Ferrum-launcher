@@ -437,44 +437,84 @@ pub async fn list(c: &reqwest::Client, paths: &Paths, own_token: &str) -> Result
 /// Сколько частей сборки качается одновременно (каждая — ещё и в несколько соединений).
 const PARALLEL_PARTS: usize = 2;
 
-/// Одна часть сборки: готовая не качается заново, недокачанная повторяется несколько раз.
+/// Одна часть сборки: готовая не качается заново, при падении скорости URL обновляется
+/// через GitHub API и скачивание продолжается с временной CDN-ссылки.
 async fn fetch_part(c: reqwest::Client, url: String, dest: PathBuf, size: u64, p: SharedProgress) -> Result<()> {
     let got = |dest: &Path| std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
     if size > 0 && got(&dest) == size {
         p.add_done(size);
         return Ok(());
     }
+
     let mut last = anyhow!("{}", tr("загрузка не удалась"));
+    let mut direct_url: Option<String> = None;
+
     for attempt in 0..4u64 {
         tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
-        let counted = crate::progress::Progress::child(Some(&p));
-        let mut rq = c
-            .get(&url)
-            .header("Accept", "application/octet-stream")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .timeout(std::time::Duration::from_secs(3600));
-        if !BUILTIN_TOKEN.trim().is_empty() {
-            rq = rq.header("Authorization", format!("Bearer {}", BUILTIN_TOKEN.trim()));
+
+        // Сначала пробуем временную ссылку CDN, полученную из предыдущего ответа API.
+        // Если она истекла, ниже запрашиваем свежую ссылку через GitHub API.
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        if let Some(direct) = direct_url.clone() {
+            candidates.push((direct, false));
         }
-        match rq.send().await {
-            Ok(resp) if resp.status().is_success() => match crate::http::save_response(&c, resp, &dest, None, Some(&counted), None).await {
-                Ok(()) if size == 0 || got(&dest) == size => return Ok(()),
-                Ok(()) => last = anyhow!("{}", tf!("часть файла получена не полностью: {}", url)),
-                Err(e) => last = e,
-            },
-            Ok(resp) => {
-                let st = resp.status();
-                last = anyhow!("{}", tf!("не удалось скачать сборку: {}", st));
-                // нет доступа или нет файла — повторять незачем
-                if st.is_client_error() && !matches!(st.as_u16(), 408 | 429) {
-                    return Err(last);
+        candidates.push((url.clone(), true));
+
+        for (target, is_api) in candidates {
+            let counted = crate::progress::Progress::child(Some(&p));
+            let mut rq = c
+                .get(&target)
+                .header("Accept", "application/octet-stream")
+                .timeout(std::time::Duration::from_secs(3600));
+
+            if is_api {
+                rq = rq.header("X-GitHub-Api-Version", "2022-11-28");
+                if !BUILTIN_TOKEN.trim().is_empty() {
+                    rq = rq.header("Authorization", format!("Bearer {}", BUILTIN_TOKEN.trim()));
                 }
             }
-            Err(e) => last = e.into(),
+
+            match rq.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if is_api {
+                        // reqwest уже прошёл HTTP-редирект. Запоминаем только HTTPS CDN GitHub,
+                        // чтобы не отправлять встроенный API-токен на сторонний хост.
+                        if let Ok(resolved) = reqwest::Url::parse(resp.url().as_str()) {
+                            let host = resolved.host_str().unwrap_or_default();
+                            if resolved.scheme() == "https"
+                                && (host == "release-assets.githubusercontent.com"
+                                    || host == "objects.githubusercontent.com"
+                                    || host.ends_with(".githubusercontent.com"))
+                            {
+                                direct_url = Some(resolved.to_string());
+                            }
+                        }
+                    }
+
+                    match crate::http::save_response_monitored(&c, resp, &dest, None, &counted, size).await {
+                        Ok(()) if size == 0 || got(&dest) == size => return Ok(()),
+                        Ok(()) => last = anyhow!("{}", tf!("часть файла получена не полностью: {}", target)),
+                        Err(e) => last = e,
+                    }
+                }
+                Ok(resp) => {
+                    let st = resp.status();
+                    last = anyhow!("{}", tf!("не удалось скачать сборку: {}", st));
+                    // Просроченная CDN-ссылка — получим новую через API.
+                    if is_api && st.is_client_error() && !matches!(st.as_u16(), 408 | 429) {
+                        counted.rollback();
+                        let _ = std::fs::remove_file(&dest);
+                        return Err(last);
+                    }
+                }
+                Err(e) => last = e.into(),
+            }
+
+            counted.rollback();
+            let _ = std::fs::remove_file(&dest);
         }
-        counted.rollback();
-        let _ = std::fs::remove_file(&dest);
     }
+
     Err(last)
 }
 
