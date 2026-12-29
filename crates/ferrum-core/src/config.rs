@@ -33,6 +33,8 @@ pub struct Config {
     pub theme_mode: String,
     /// Пользовательский акцентный цвет в формате #RRGGBB.
     pub accent_color: String,
+    /// Путь к пользовательскому фоновому изображению лаунчера.
+    pub background_image: String,
     /// Плотность интерфейса: comfortable / compact.
     pub ui_density: String,
     /// Последняя версия, для которой пользователь закрыл окно изменений.
@@ -90,6 +92,7 @@ impl Default for Config {
             language: "ru".into(),
             theme_mode: "dark".into(),
             accent_color: "#E07038".into(),
+            background_image: String::new(),
             ui_density: "comfortable".into(),
             last_seen_release_notes: String::new(),
             gemini_api_key: String::new(),

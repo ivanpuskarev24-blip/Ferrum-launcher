@@ -777,7 +777,7 @@ impl App {
             if r.changed() {
                 self.clear_store_results();
                 self.store_auto_done = true;
-                self.store_search_due = Some(Instant::now() + Duration::from_millis(400));
+                self.store_search_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { go = true; }
             if self.store_loading { ui.spinner(); }
@@ -786,11 +786,11 @@ impl App {
             self.store_search_due = None;
             self.store_search(false);
         } else if let Some(due) = self.store_search_due {
-            if Instant::now() >= due && !self.store_loading {
+            if std::time::Instant::now() >= due && !self.store_loading {
                 self.store_search_due = None;
                 self.store_search(false);
             } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(80));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
             }
         }
         ui.separator();
