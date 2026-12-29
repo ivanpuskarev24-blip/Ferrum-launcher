@@ -440,10 +440,10 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
             if !entry.is_directory() {
                 file_count = file_count.saturating_add(1);
                 if file_count > modpack::MAX_UNPACK_FILES {
-                    return Err(sevenz_rust2::Error::other("в архиве слишком много файлов"));
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "в архиве слишком много файлов").into());
                 }
                 if entry.size > remaining {
-                    return Err(sevenz_rust2::Error::other("архив слишком большой после распаковки"));
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "архив слишком большой после распаковки").into());
                 }
                 remaining -= entry.size;
             }
@@ -454,7 +454,7 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
             let mut limited = reader.take(expected);
             let result = sevenz_rust2::default_entry_extract_fn(entry, &mut limited, path)?;
             if !entry.is_directory() && limited.limit() != 0 {
-                return Err(sevenz_rust2::Error::other("часть файла 7z оказалась короче заявленного размера"));
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "часть файла 7z оказалась короче заявленного размера").into());
             }
             Ok(result)
         })
