@@ -44,19 +44,64 @@ pub fn apply(ctx: &egui::Context, config: &Config) {
     let light = config.theme_mode == "light";
     let selected_theme = if light { egui::Theme::Light } else { egui::Theme::Dark };
     let mut visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
-    visuals.selection.bg_fill = accent.gamma_multiply(if light { 0.34 } else { 0.48 });
+
+    // Единая палитра поверх стандартных native visuals egui: никаких WebView и отдельного рендера.
+    let panel = if light {
+        egui::Color32::from_rgb(248, 249, 252)
+    } else {
+        egui::Color32::from_rgb(22, 27, 37)
+    };
+    let surface = if light {
+        egui::Color32::from_rgb(255, 255, 255)
+    } else {
+        egui::Color32::from_rgb(31, 38, 51)
+    };
+    let surface_alt = if light {
+        egui::Color32::from_rgb(241, 244, 249)
+    } else {
+        egui::Color32::from_rgb(39, 47, 62)
+    };
+    let border = if light {
+        egui::Color32::from_rgb(220, 225, 234)
+    } else {
+        egui::Color32::from_rgb(54, 64, 82)
+    };
+
+    visuals.panel_fill = panel;
+    visuals.window_fill = surface;
+    visuals.extreme_bg_color = surface_alt;
+    visuals.faint_bg_color = surface_alt.gamma_multiply(if light { 0.62 } else { 0.75 });
+    visuals.code_bg_color = surface_alt;
+    visuals.window_stroke = egui::Stroke::new(1.0, border);
+    visuals.selection.bg_fill = accent.gamma_multiply(if light { 0.25 } else { 0.38 });
     visuals.hyperlink_color = accent;
+
+    visuals.widgets.noninteractive.bg_fill = surface;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border);
+    visuals.widgets.inactive.bg_fill = surface_alt;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, border);
+    visuals.widgets.hovered.bg_fill = accent.gamma_multiply(if light { 0.14 } else { 0.22 });
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent.gamma_multiply(0.75));
     visuals.widgets.active.bg_fill = accent.gamma_multiply(0.90);
-    visuals.widgets.hovered.bg_fill = accent.gamma_multiply(if light { 0.20 } else { 0.28 });
-    visuals.widgets.open.bg_fill = accent.gamma_multiply(if light { 0.16 } else { 0.22 });
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, accent);
+    visuals.widgets.open.bg_fill = accent.gamma_multiply(if light { 0.13 } else { 0.20 });
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, border);
+    let radius = egui::CornerRadius::same(8);
+    visuals.widgets.noninteractive.corner_radius = radius;
+    visuals.widgets.inactive.corner_radius = radius;
+    visuals.widgets.hovered.corner_radius = radius;
+    visuals.widgets.active.corner_radius = radius;
+    visuals.widgets.open.corner_radius = radius;
 
     let compact = config.ui_density == "compact";
     let mut style = (*ctx.style_of(selected_theme)).clone();
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, if compact { 4.0 } else { 8.0 });
-    style.spacing.button_padding = egui::vec2(10.0, if compact { 4.0 } else { 7.0 });
-    style.spacing.interact_size = egui::vec2(40.0, if compact { 25.0 } else { 32.0 });
+    style.spacing.item_spacing = egui::vec2(10.0, if compact { 5.0 } else { 9.0 });
+    style.spacing.button_padding = egui::vec2(12.0, if compact { 5.0 } else { 8.0 });
+    style.spacing.interact_size = egui::vec2(42.0, if compact { 27.0 } else { 34.0 });
     style.spacing.indent = if compact { 16.0 } else { 22.0 };
+    style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(23.0));
+    style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
     ctx.set_style_of(selected_theme, style);
     ctx.set_theme(selected_theme);
 }
