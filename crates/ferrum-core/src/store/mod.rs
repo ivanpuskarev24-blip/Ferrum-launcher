@@ -682,17 +682,6 @@ impl Store {
             progress.set_label(&crate::tf!("Установка {}", best.file_name));
             let dest = ctx.mods_dir.join(&best.file_name);
             std::fs::create_dir_all(ctx.mods_dir)?;
-            // обновление: убираем прежнюю версию этого же проекта
-            let old: Vec<String> = manifest
-                .mods
-                .iter()
-                .filter(|(n, r)| r.source == source.id() && r.project_id == project_id && **n != best.file_name)
-                .map(|(n, _)| n.clone())
-                .collect();
-            for n in old {
-                let _ = std::fs::remove_file(ctx.mods_dir.join(&n));
-                manifest.mods.remove(&n);
-            }
             progress.add_total(best.size);
             let job = http::DownloadJob {
                 urls: vec![url],
@@ -701,7 +690,25 @@ impl Store {
                 size: best.size,
                 curseforge_key: (source == Source::CurseForge).then(|| self.curseforge_key.clone()),
             };
+            // Сначала полностью скачиваем и проверяем новую версию. Если сеть оборвётся,
+            // текущий мод останется на месте.
             http::download_job(&self.http, &job, Some(progress)).await?;
+
+            // Только после успешной проверки файла удаляем предыдущие версии этого проекта.
+            let old: Vec<String> = manifest
+                .mods
+                .iter()
+                .filter(|(n, r)| r.source == source.id() && r.project_id == project_id && **n != best.file_name)
+                .map(|(n, _)| n.clone())
+                .collect();
+            for n in old {
+                let old_path = ctx.mods_dir.join(&n);
+                if old_path.exists() {
+                    std::fs::remove_file(&old_path)
+                        .map_err(|e| anyhow::anyhow!("новый файл скачан, но старую версию {} нельзя заменить: {}", n, e))?;
+                }
+                manifest.mods.remove(&n);
+            }
             let (cs, ss) = match (&best.client_side, &best.server_side) {
                 (None, None) => proj.as_ref().map(|p| (p.client_side.clone(), p.server_side.clone())).unwrap_or((None, None)),
                 (c, s) => (c.clone(), s.clone()),

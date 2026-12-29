@@ -26,6 +26,10 @@ impl App {
         if self.presence.is_some() || self.presence_starting {
             return;
         }
+        if self.presence_retry_at.is_some_and(|at| std::time::Instant::now() < at) {
+            return;
+        }
+        self.presence_retry_at = None;
         self.presence_starting = true;
         self.friends = friends::load_friends(&self.core.paths);
         let (paths, name, n, share) = (self.core.paths.clone(), self.core.config.username.clone(), self.notifier(), self.share.clone());
@@ -47,11 +51,16 @@ impl App {
         ui.small(tr("Друг видит вас в сети, только если вы добавили друг друга по кодам. Соединение идёт напрямую между компьютерами или через ретранслятор."));
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Ваш код:"));
-            let shown = self.presence.as_ref().map_or_else(|| my_code.clone(), |p| p.my_code.clone());
-            ui.monospace(shown.chars().take(24).collect::<String>() + "…");
-            if ui.button(tr("Копировать")).clicked() {
-                ui.ctx().copy_text(shown);
-                self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
+            if let Some(p) = &self.presence {
+                let shown = p.my_code.clone();
+                ui.monospace(shown.chars().take(24).collect::<String>() + "…");
+                if ui.button(tr("Копировать")).clicked() {
+                    ui.ctx().copy_text(shown);
+                    self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
+                }
+            } else {
+                ui.weak(tr("Появится после подключения к сети друзей"));
+                ui.add_enabled(false, egui::Button::new(tr("Копировать")));
             }
         });
         let mut share_worlds = self.core.config.share_worlds;
@@ -75,8 +84,13 @@ impl App {
                 ui.label(tr("Подключение к сети друзей…"));
             });
         }
-        if let Some(e) = &self.presence_error {
+        if let Some(e) = self.presence_error.clone() {
             ui.colored_label(theme::BAD, tf!("Сеть друзей недоступна: {}", e));
+            if ui.button(tr("Повторить подключение")).clicked() {
+                self.presence_retry_at = None;
+                self.presence_error = None;
+                self.start_presence();
+            }
         }
 
         ui.separator();

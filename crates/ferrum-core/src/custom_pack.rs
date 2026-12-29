@@ -434,7 +434,15 @@ fn unpack_archive(src: &Path, dst: &Path, p: &SharedProgress) -> Result<()> {
     let l = src.to_string_lossy().to_lowercase();
     if l.ends_with(".7z") {
         p.set_label(&tr("Распаковка 7z (для этого формата процент недоступен)"));
-        sevenz_rust2::decompress_file(src, dst).map_err(|e| anyhow!("{}", tf!("не удалось распаковать 7z: {}", e)))?;
+        sevenz_rust2::decompress_file_with_limits(
+            src,
+            dst,
+            sevenz_rust2::ExtractLimits::new()
+                .max_total_size(modpack::MAX_UNPACK_BYTES)
+                .max_entries(modpack::MAX_UNPACK_FILES)
+                .max_memory_kb(256 * 1024),
+        )
+        .map_err(|e| anyhow!("{}", tf!("не удалось распаковать 7z: {}", e)))?;
     } else if l.ends_with(".rar") {
         p.set_label(&tr("Распаковка RAR"));
         unpack_rar(src, dst, p)?;

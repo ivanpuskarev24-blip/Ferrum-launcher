@@ -189,7 +189,11 @@ impl Presence {
             .await
             .map_err(|e| anyhow!("{}", crate::tf!("не удалось запустить P2P-узел: {}", e)))?;
         let my_id = ep.id().to_string();
-        let _ = tokio::time::timeout(Duration::from_secs(8), ep.online()).await;
+        match tokio::time::timeout(Duration::from_secs(30), ep.online()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => bail!("{}", crate::tf!("P2P-узел не смог подключиться к ретранслятору: {}", e)),
+            Err(_) => bail!("{}", crate::i18n::tr("P2P-узел не подключился к ретранслятору за 30 секунд. Проверьте интернет или VPN.")),
+        }
         let my_code = super::tunnel::encode_ticket(&ep.addr());
         let book = paths.clone();
         let state: Arc<Mutex<HashMap<String, FriendState>>> = Arc::default();

@@ -2,7 +2,7 @@
 //! Без интернета проверка молча пропускается.
 use crate::http;
 use crate::progress::SharedProgress;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -102,23 +102,87 @@ pub fn valid_repo(repo: &str) -> bool {
     r.split('/').count() == 2 && !r.starts_with("YOUR_NAME/") && !r.contains(' ') && r.split('/').all(|p| !p.is_empty())
 }
 
-/// Ok(None) — обновлений нет или репозиторий не настроен; Err — нет сети/ответа (вызывающий код молча пропускает).
+fn parse_release_page(final_url: &str, html: &str) -> Result<Release> {
+    let url = reqwest::Url::parse(final_url)?;
+    let segments: Vec<&str> = url.path_segments().map(|s| s.collect()).unwrap_or_default();
+    let tag = segments
+        .windows(2)
+        .find(|pair| pair[0] == "tag")
+        .map(|pair| pair[1])
+        .ok_or_else(|| anyhow!("GitHub не перенаправил страницу на конкретный релиз"))?;
+
+    let links = regex::Regex::new(r#"href="([^"]*/releases/download/[^"/?#]+/([^"/?#]+))"#)?;
+    let mut assets = Vec::new();
+    for cap in links.captures_iter(html) {
+        let href = cap.get(1).map(|m| m.as_str()).unwrap_or_default();
+        let name = cap.get(2).map(|m| m.as_str()).unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".exe") || lower.ends_with(".sha256")) {
+            continue;
+        }
+        let browser_download_url = if href.starts_with("https://") {
+            href.to_string()
+        } else {
+            format!("https://github.com{href}")
+        };
+        if !assets.iter().any(|a: &Asset| a.name == name) {
+            assets.push(Asset { name: name.to_string(), browser_download_url });
+        }
+    }
+    Ok(Release {
+        tag_name: tag.to_string(),
+        body: None,
+        draft: false,
+        prerelease: false,
+        assets,
+    })
+}
+
+async fn check_release_page(c: &reqwest::Client, repo: &str) -> Result<Option<UpdateInfo>> {
+    let url = format!("https://github.com/{}/releases/latest", repo.trim());
+    let resp = c
+        .get(&url)
+        .header(reqwest::header::USER_AGENT, "Ferrum-Launcher")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await?
+        .error_for_status()?;
+    let final_url = resp.url().to_string();
+    let html = resp.text().await?;
+    let release = parse_release_page(&final_url, &html)?;
+    Ok(evaluate(&release, &current_version()))
+}
+
+/// Сначала проверяется GitHub API. При сетевой ошибке или ограничении API
+/// используется публичная страница релиза, которая не расходует API rate limit.
 pub async fn check(c: &reqwest::Client, repo: &str) -> Result<Option<UpdateInfo>> {
     if !valid_repo(repo) {
         return Ok(None);
     }
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo.trim());
-    let resp = c
-        .get(&url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(6))
-        .send()
-        .await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None); // релизов ещё нет
+    let api_result: Result<Option<UpdateInfo>> = async {
+        let resp = c
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let rel: Release = resp.error_for_status()?.json().await?;
+        Ok(evaluate(&rel, &current_version()))
+    }.await;
+
+    match api_result {
+        Ok(result) => Ok(result),
+        Err(api_error) => match check_release_page(c, repo).await {
+            Ok(result) => Ok(result),
+            Err(page_error) => Err(anyhow!(
+                "GitHub API недоступен ({api_error}); страница релиза тоже не открылась ({page_error})"
+            )),
+        },
     }
-    let rel: Release = resp.error_for_status()?.json().await?;
-    Ok(evaluate(&rel, &current_version()))
 }
 
 /// Удобная обёртка для старта лаунчера: любая ошибка (в т.ч. нет интернета) → None.
@@ -240,5 +304,35 @@ mod tests {
         let h = "a".repeat(64);
         assert_eq!(parse_sha256_file(&format!("{h}  file.exe\n")), Some(h));
         assert!(parse_sha256_file("short").is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod release_page_tests {
+    use super::*;
+
+    #[test]
+    fn parses_latest_release_page_assets() {
+        let page = "https://github.com/owner/repo/releases/tag/v9.8.7";
+        let html = r#"
+          <a href="/owner/repo/releases/download/v9.8.7/ferrum-windows-x64.exe">exe</a>
+          <a href="/owner/repo/releases/download/v9.8.7/ferrum-windows-x64.exe.sha256">hash</a>
+        "#;
+        let release = parse_release_page(page, html).unwrap();
+        assert_eq!(release.tag_name, "v9.8.7");
+        assert_eq!(pick_asset(&release.assets).unwrap().name, "ferrum-windows-x64.exe");
+        let update = evaluate(&release, &Version::new(9, 8, 6)).unwrap();
+        assert!(update.asset_url.ends_with("ferrum-windows-x64.exe"));
+        assert!(update.sha256_url.unwrap().ends_with(".exe.sha256"));
+    }
+
+    #[test]
+    fn release_page_without_windows_executable_is_not_an_update() {
+        let release = parse_release_page(
+            "https://github.com/owner/repo/releases/tag/v9.8.7",
+            r#"<a href="/owner/repo/releases/download/v9.8.7/source.zip">source</a>"#,
+        ).unwrap();
+        assert!(evaluate(&release, &Version::new(9, 8, 6)).is_none());
     }
 }

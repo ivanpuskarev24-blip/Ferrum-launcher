@@ -117,6 +117,7 @@ pub enum Msg {
     ServerExited { id: String, code: Option<i32> },
     SyncDone(Result<SyncReport, String>),
     Update(Option<UpdateInfo>),
+    UpdateCheckResult(Result<Option<UpdateInfo>, String>),
     HostStarted(Result<TunnelHost, String>),
     JoinStarted(Result<(TunnelJoin, watch::Sender<bool>), String>),
     LanWorld(LanWorld),
@@ -315,6 +316,7 @@ pub struct App {
     pub presence: Option<std::sync::Arc<ferrum_core::net::friends::Presence>>,
     pub presence_starting: bool,
     pub presence_error: Option<String>,
+    pub presence_retry_at: Option<std::time::Instant>,
     pub friends: Vec<ferrum_core::net::friends::Friend>,
     pub friend_code: String,
     pub friend_name: String,
@@ -348,6 +350,9 @@ pub struct App {
     // прочее
     pub doctor: Option<DoctorState>,
     pub update: Option<UpdateInfo>,
+    pub update_checking: bool,
+    pub update_checked: bool,
+    pub update_error: Option<String>,
 }
 
 pub fn compute_mod_rows(paths: &Paths, inst: &Instance) -> Vec<ModRow> {
@@ -583,6 +588,7 @@ impl App {
             presence: None,
             presence_starting: false,
             presence_error: None,
+            presence_retry_at: None,
             friends: Vec::new(),
             friend_code: String::new(),
             friend_name: String::new(),
@@ -612,6 +618,9 @@ impl App {
             icon_cache: HashMap::new(),
             doctor: None,
             update: None,
+            update_checking: false,
+            update_checked: false,
+            update_error: None,
         };
         app.background_texture = load_background_texture(&app.ctx, &app.core.config.background_image);
         app.refresh_lists();
@@ -624,7 +633,7 @@ impl App {
             app.load_demo();
         }
         app.load_mc_versions();
-        app.check_update();
+        app.check_update(false);
         // друзья должны видеть нас и наш мир сразу, а не после захода во вкладку «Друзья»
         app.friends = ferrum_core::net::friends::load_friends(&app.core.paths);
         if !app.friends.is_empty() {
@@ -882,13 +891,16 @@ impl App {
         });
     }
 
-    fn check_update(&mut self) {
-        if !self.core.config.check_updates {
+    fn check_update(&mut self, force: bool) {
+        if (!force && !self.core.config.check_updates) || self.update_checking {
             return;
         }
+        self.update_checking = true;
+        self.update_error = None;
         let (core, n) = (self.core.clone(), self.notifier());
         self.rt.spawn(async move {
-            n.send(Msg::Update(updater::check_quiet(&core.http, &core.config.github_repo).await));
+            let res = updater::check(&core.http, &core.config.github_repo).await.map_err(|e| format!("{e:#}"));
+            n.send(Msg::UpdateCheckResult(res));
         });
     }
 
@@ -1007,9 +1019,13 @@ impl App {
                         p.set_friends(self.friends.iter().map(|f| f.id.clone()).collect());
                         self.presence = Some(p);
                         self.presence_error = None;
+                        self.presence_retry_at = None;
                         self.update_presence_status();
                     }
-                    Err(e) => self.presence_error = Some(e),
+                    Err(e) => {
+                        self.presence_error = Some(e);
+                        self.presence_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                    }
                 }
             }
             Msg::PacksMutationFinished => {
@@ -1323,6 +1339,20 @@ impl App {
                 }
             }
             Msg::Update(u) => self.update = u,
+            Msg::UpdateCheckResult(result) => {
+                self.update_checking = false;
+                self.update_checked = true;
+                match result {
+                    Ok(update) => {
+                        self.update = update;
+                        self.update_error = None;
+                    }
+                    Err(error) => {
+                        self.update = None;
+                        self.update_error = Some(error);
+                    }
+                }
+            }
             Msg::InstalledIndex { target, entries } => {
                 if self.store_target == target {
                     self.store_installed = entries;
@@ -1732,17 +1762,33 @@ impl App {
     }
 
     fn ui_update_banner(&mut self, ui: &mut egui::Ui) {
-        let Some(u) = self.update.clone() else { return };
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.colored_label(crate::theme::accent(), tf!("Доступна версия {}", u.tag));
-                if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Обновить и перезапустить"))).clicked() {
-                    self.apply_update();
-                }
-                if ui.button(tr("Позже")).clicked() {
-                    self.update = None;
-                }
+        if let Some(u) = self.update.clone() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(crate::theme::accent(), tf!("Доступна версия {}", u.tag));
+                    if ui.add_enabled(self.busy == 0, egui::Button::new(tr("Обновить и перезапустить"))).clicked() {
+                        self.apply_update();
+                    }
+                    if ui.button(tr("Позже")).clicked() {
+                        self.update = None;
+                    }
+                });
             });
+            return;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            if self.update_checking {
+                ui.spinner();
+                ui.weak(tr("Проверяю обновления лаунчера…"));
+            } else if let Some(error) = self.update_error.clone() {
+                ui.colored_label(crate::theme::BAD, tf!("Не удалось проверить обновления: {}", error));
+            } else if self.update_checked {
+                ui.weak(tr("Обновлений лаунчера не найдено"));
+            }
+            if ui.add_enabled(!self.update_checking, egui::Button::new(tr("Проверить обновления"))).clicked() {
+                self.check_update(true);
+            }
         });
     }
 }

@@ -666,8 +666,18 @@ impl std::fmt::Debug for DownloadJob {
 }
 
 const STALL_WINDOW: Duration = if cfg!(test) { Duration::from_millis(900) } else { Duration::from_secs(8) };
-/// Порог нарочно низкий (1 КБ/с): на слабом канале десятки файлов разом идут медленно, но идут.
+/// Полностью остановившийся канал.
 const STALL_MIN_BYTES: u64 = 8 * 1024;
+/// Адрес переключается только после того, как успел показать заметную скорость.
+const SPEED_BASELINE_BPS: f64 = if cfg!(test) { 32.0 * 1024.0 } else { 128.0 * 1024.0 };
+const SPEED_FLOOR_BPS: f64 = if cfg!(test) { 8.0 * 1024.0 } else { 64.0 * 1024.0 };
+const SPEED_DROP_RATIO: f64 = 0.25;
+const SPEED_SLOW_WINDOWS: u8 = 2;
+
+fn should_switch_for_speed(baseline_bps: f64, current_bps: f64) -> bool {
+    baseline_bps >= SPEED_BASELINE_BPS
+        && current_bps < (baseline_bps * SPEED_DROP_RATIO).max(SPEED_FLOOR_BPS)
+}
 
 /// Попытку бросили, потому что данные почти не шли.
 #[derive(Debug)]
@@ -683,14 +693,32 @@ impl std::error::Error for Stalled {}
 async fn unless_stalled(fut: impl std::future::Future<Output = Result<()>>, attempt: &SharedProgress, size: u64) -> Result<()> {
     tokio::pin!(fut);
     let mut seen = 0u64;
+    let mut baseline_bps: Option<f64> = None;
+    let mut slow_windows = 0u8;
     loop {
         tokio::select! {
             r = &mut fut => return r,
             _ = tokio::time::sleep(STALL_WINDOW) => {
                 let now = attempt.done_bytes();
-                // всё уже скачано — идёт проверка суммы, не прерываем
-                if now.saturating_sub(seen) < STALL_MIN_BYTES && !(size > 0 && now >= size) {
+                let delta = now.saturating_sub(seen);
+                // Всё уже скачано — идёт проверка суммы, не прерываем.
+                if delta < STALL_MIN_BYTES && !(size > 0 && now >= size) {
                     return Err(Stalled.into());
+                }
+                let rate = delta as f64 / STALL_WINDOW.as_secs_f64().max(0.001);
+                if let Some(base) = baseline_bps {
+                    if should_switch_for_speed(base, rate) {
+                        slow_windows = slow_windows.saturating_add(1);
+                        if slow_windows >= SPEED_SLOW_WINDOWS {
+                            return Err(Stalled.into());
+                        }
+                    } else {
+                        slow_windows = 0;
+                    }
+                    // Краткий всплеск не снижает накопленную оценку хорошей скорости.
+                    baseline_bps = Some(base.max(rate));
+                } else if rate >= SPEED_BASELINE_BPS {
+                    baseline_bps = Some(rate);
                 }
                 seen = now;
             }
@@ -737,8 +765,10 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
         for (i, url) in order.iter().enumerate() {
             let attempt = crate::progress::Progress::child(progress);
             let fut = try_download(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref());
-            // пока есть куда переключиться, «зависшую» загрузку не ждём; самую последнюю попытку ждём до конца
-            let patient = order.len() == 1 || (round + 1 == rounds && i + 1 == order.len());
+            // Если есть альтернативные источники, ни один из них не должен бесконечно
+            // удерживать загрузку после устойчивого падения скорости. Медленный адрес
+            // при необходимости будет проверен отдельно, когда альтернативы не помогли.
+            let patient = order.len() == 1;
             let res = if patient { fut.await } else { unless_stalled(fut, &attempt, job.size).await };
             match res.and_then(|()| check_size(job)) {
                 Ok(()) => {
@@ -1103,5 +1133,19 @@ mod curseforge_download_auth_tests {
             "https://cdn.modrinth.com/mod.jar",
             "https://downloads.example/mod.jar",
         ));
+    }
+}
+
+
+#[cfg(test)]
+mod adaptive_speed_tests {
+    use super::*;
+
+    #[test]
+    fn detects_sustained_speed_degradation_without_rejecting_slow_links() {
+        let baseline = 7.5 * 1024.0 * 1024.0;
+        assert!(should_switch_for_speed(baseline, 300.0 * 1024.0));
+        assert!(!should_switch_for_speed(90.0 * 1024.0, 70.0 * 1024.0));
+        assert!(!should_switch_for_speed(baseline, baseline * 0.5));
     }
 }
