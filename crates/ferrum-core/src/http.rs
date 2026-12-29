@@ -945,6 +945,8 @@ mod range_tests {
         DropAfter(usize),
         /// Отдаёт чуть-чуть и замолкает.
         Stall,
+        /// Сначала быстро, затем долго отдаёт небольшие порции.
+        SpeedDrop,
         NotFound,
     }
 
@@ -981,6 +983,16 @@ mod range_tests {
                         Mode::Stall => {
                             let _ = s.write_all(&body[..body.len().min(1000)]).await;
                             tokio::time::sleep(Duration::from_secs(60)).await;
+                        }
+                        Mode::SpeedDrop => {
+                            let fast = body.len().min(128 * 1024);
+                            let _ = s.write_all(&body[..fast]).await;
+                            for chunk in body[fast..].chunks(1024) {
+                                if s.write_all(chunk).await.is_err() {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(80)).await;
+                            }
                         }
                         _ => {
                             let _ = s.write_all(body).await;
@@ -1038,6 +1050,34 @@ mod range_tests {
         // 6 МиБ кусками по 300 КиБ: без докачки это было бы невозможно
         assert!(ranged.load(Ordering::Relaxed) >= 15, "{}", ranged.load(Ordering::Relaxed));
         assert_eq!(progress.done_bytes(), data.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sustained_speed_drop_switches_to_the_next_download_source() {
+        let (data, sha) = sample(512 * 1024);
+        let shared = Arc::new(data.clone());
+        let slow = serve(shared.clone(), Mode::SpeedDrop, Default::default()).await;
+        let fast = serve(shared, Mode::Normal, Default::default()).await;
+        let dir = scratch("speed-drop");
+        let job = DownloadJob {
+            urls: vec![
+                format!("http://127.0.0.1:{slow}/slow"),
+                format!("http://127.0.0.1:{fast}/fast"),
+            ],
+            dest: dir.join("mod.jar"),
+            sha1: Some(sha),
+            size: data.len() as u64,
+            curseforge_key: None,
+        };
+        let progress = SharedProgress::default();
+        let started = Instant::now();
+        download_job(&build_client().unwrap(), &job, Some(&progress)).await.unwrap();
+
+        assert_eq!(std::fs::read(&job.dest).unwrap(), data);
+        assert!(started.elapsed() < Duration::from_secs(5), "slow source was not abandoned: {:?}", started.elapsed());
+        assert_eq!(progress.done_bytes(), data.len() as u64);
+        assert!(leftovers(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
