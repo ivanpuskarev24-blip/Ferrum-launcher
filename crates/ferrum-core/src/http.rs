@@ -428,8 +428,35 @@ impl TempFile {
     }
 
     async fn commit(mut self, dest: &Path) -> Result<()> {
-        tokio::fs::rename(self.path(), dest).await?;
+        static BACKUP_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = BACKUP_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let backup = with_suffix(dest, &format!(".{}-{n}.bak", std::process::id()));
+
+        // Windows не заменяет существующий файл через rename. Сохраняем старый
+        // файл рядом, пока новая проверенная версия не окажется на его месте.
+        let had_old = match tokio::fs::rename(dest, &backup).await {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+
+        if let Err(error) = tokio::fs::rename(self.path(), dest).await {
+            if had_old {
+                if let Err(restore) = tokio::fs::rename(&backup, dest).await {
+                    return Err(anyhow!(
+                        "не удалось установить новый файл ({error}) и вернуть старый ({restore}); резервная копия: {}",
+                        backup.display()
+                    ));
+                }
+            }
+            return Err(error.into());
+        }
+
         self.0 = None;
+        if had_old {
+            // Очистка резервной копии не влияет на успешно завершённую замену.
+            let _ = tokio::fs::remove_file(&backup).await;
+        }
         Ok(())
     }
 }
@@ -1165,5 +1192,28 @@ mod adaptive_speed_tests {
         assert!(should_switch_for_speed(baseline, 300.0 * 1024.0));
         assert!(!should_switch_for_speed(90.0 * 1024.0, 70.0 * 1024.0));
         assert!(!should_switch_for_speed(baseline, baseline * 0.5));
+    }
+}
+
+
+#[cfg(test)]
+mod atomic_replace_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn temp_file_commit_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("ferrum-atomic-replace-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let dest = dir.join("mod.jar");
+        tokio::fs::write(&dest, b"old-mod").await.unwrap();
+
+        let temp = TempFile::new(&dest);
+        tokio::fs::write(temp.path(), b"new-mod").await.unwrap();
+        temp.commit(&dest).await.unwrap();
+
+        assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"new-mod");
+        assert_eq!(tokio::fs::read_dir(&dir).await.unwrap().count(), 1);
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
