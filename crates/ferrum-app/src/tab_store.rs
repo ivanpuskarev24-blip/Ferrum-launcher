@@ -861,35 +861,41 @@ impl App {
         let has_gemini = self.core.config.has_ai();
         let idle = self.busy == 0;
         let is_pack = d.kind == ProjectKind::Modpack;
-        ui.horizontal(|ui| {
-            if ui.button(tr("← Назад к списку")).clicked() {
-                close = true;
-            }
-            ui.hyperlink_to(tr("Открыть на сайте"), &d.project.page_url);
-        });
-        ui.horizontal(|ui| {
-            match &icon {
-                Some(t) => {
-                    ui.image((t.id(), egui::vec2(64.0, 64.0)));
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if ui.button(tr("← Назад к списку")).clicked() {
+                    close = true;
                 }
-                None => letter_box(ui, &d.project.title, 64.0),
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.hyperlink_to(tr("Открыть на сайте"), &d.project.page_url);
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                match &icon {
+                    Some(t) => {
+                        ui.image((t.id(), egui::vec2(68.0, 68.0)));
+                    }
+                    None => letter_box(ui, &d.project.title, 68.0),
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&d.project.title).size(20.0).strong());
+                    ui.weak(tf!("{} · {} · {} загрузок", d.project.source.label(), d.project.author, fmt_downloads(d.project.downloads)));
+                    ui.label(short(&d.project.description, 240));
+                });
+            });
+            if !is_pack {
+                ui.small(tf!("Ставить в: {}", self.target_label()));
             }
-            ui.vertical(|ui| {
-                ui.heading(&d.project.title);
-                ui.weak(tf!("{} · {} · {} загрузок", d.project.source.label(), d.project.author, fmt_downloads(d.project.downloads)));
-                ui.label(short(&d.project.description, 240));
-            });
+            if !d.project.allow_distribution {
+                ui.colored_label(theme::WARN, if d.kind == ProjectKind::World {
+                    tr("Автор запретил автоматическую загрузку карты: скачайте ZIP на странице проекта и перетащите его в окно Ferrum при открытой вкладке «Карты».")
+                } else {
+                    tr("Автор запретил установку из лаунчеров: скачайте файл на сайте и перетащите .jar в окно лаунчера.")
+                });
+            }
         });
-        if !is_pack {
-            ui.small(tf!("Ставить в: {}", self.target_label()));
-        }
-        if !d.project.allow_distribution {
-            ui.colored_label(theme::WARN, if d.kind == ProjectKind::World {
-                tr("Автор запретил автоматическую загрузку карты: скачайте ZIP на странице проекта и перетащите его в окно Ferrum при открытой вкладке «Карты».")
-            } else {
-                tr("Автор запретил установку из лаунчеров: скачайте файл на сайте и перетащите .jar в окно лаунчера.")
-            });
-        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut d.tab, 0, tr("Описание"));
             let n = match &d.files {
