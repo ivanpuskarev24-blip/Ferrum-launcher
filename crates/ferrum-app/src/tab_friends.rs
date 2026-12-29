@@ -47,35 +47,45 @@ impl App {
         self.ensure_lan_listener();
         let my_code = friends::my_code(&self.core.paths);
 
-        ui.small(tr("Друг видит вас в сети, только если вы добавили друг друга по кодам. Соединение идёт напрямую между компьютерами или через ретранслятор."));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Ваш код:"));
-            if let Some(p) = &self.presence {
-                let shown = p.my_code.clone();
-                ui.monospace(shown.chars().take(24).collect::<String>() + "…");
-                if ui.button(tr("Копировать")).clicked() {
-                    ui.ctx().copy_text(shown);
-                    self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(tr("Ваш код приглашения")).strong());
+                    ui.small(tr("Добавьте друг друга по кодам — тогда будет виден статус и совместные миры."));
+                });
+                if let Some(p) = &self.presence {
+                    let shown = p.my_code.clone();
+                    if ui.button(tr("Копировать код")).clicked() {
+                        ui.ctx().copy_text(shown);
+                        self.friend_msg = Some(tr("Код скопирован — отправьте его другу").to_string());
+                    }
+                } else {
+                    ui.weak(tr("Подключение…"));
                 }
-            } else {
-                ui.weak(tr("Появится после подключения к сети друзей"));
-                ui.add_enabled(false, egui::Button::new(tr("Копировать")));
+            });
+            if let Some(p) = &self.presence {
+                ui.add(egui::TextEdit::singleline(&mut p.my_code.as_str())
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(ui.available_width())
+                    .interactive(false));
             }
+            ui.separator();
+            let mut share_worlds = self.core.config.share_worlds;
+            if ui
+                .checkbox(&mut share_worlds, tr("Разрешить друзьям входить в мои миры"))
+                .on_hover_text(tr("Друзья из списка увидят открытый мир или сервер и смогут получить список нужных модов. Миры, скриншоты, пароли и токены не передаются."))
+                .changed()
+            {
+                self.core.config.share_worlds = share_worlds;
+                let _ = self.core.config.save(&self.core.paths);
+                if !share_worlds {
+                    self.share.set(Owner::Game, None);
+                    self.share.set(Owner::Server, None);
+                }
+            }
+            ui.small(tr("Чтобы открыть мир, запустите Minecraft и выберите «Открыть для сети». Друг увидит кнопку «Играть вместе»."));
         });
-        let mut share_worlds = self.core.config.share_worlds;
-        if ui
-            .checkbox(&mut share_worlds, tr("Пускать друзей в мой мир («Играть вместе»)"))
-            .on_hover_text(tr("Друзья из списка увидят ваш открытый мир или сервер и смогут получить ваши моды и их настройки. Миры, скриншоты, пароли и токены не передаются."))
-            .changed()
-        {
-            self.core.config.share_worlds = share_worlds;
-            let _ = self.core.config.save(&self.core.paths);
-            if !share_worlds {
-                self.share.set(Owner::Game, None);
-                self.share.set(Owner::Server, None);
-            }
-        }
-        ui.small(tr("Чтобы друг зашёл к вам: запустите сборку, откройте мир и в меню игры нажмите «Открыть для сети». У друга здесь появится «Играть вместе» — сборка поставится сама."));
         self.update_presence_status();
         if self.presence_starting {
             ui.horizontal(|ui| {
