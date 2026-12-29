@@ -599,7 +599,6 @@ impl App {
             self.ui_store_detail(ui);
             return;
         }
-        ui.heading(tr("Магазин"));
         ui.horizontal(|ui| {
             if !self.target_is_server() {
                 for k in ProjectKind::ALL {
