@@ -9,7 +9,7 @@ use ferrum_core::net::share::{self, Share};
 
 impl App {
     pub fn ui_server(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("servers").exact_size(290.0).show(ui, |ui| self.server_list(ui));
+        egui::Panel::left("servers").exact_size(252.0).show(ui, |ui| self.server_list(ui));
         egui::CentralPanel::default().show(ui, |ui| self.server_detail(ui));
     }
 
