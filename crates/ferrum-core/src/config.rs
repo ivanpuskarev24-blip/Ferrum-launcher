@@ -70,6 +70,15 @@ fn rev_missing() -> u32 {
 /// Модель Gemini по умолчанию. Старые gemini-2.0/2.5-flash закрыты для новых пользователей (ответ 404).
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
 
+/// Репозиторий обновлений по умолчанию — работает и в локальных сборках без CI-переменных.
+const DEFAULT_GITHUB_REPO: &str = "ivanpuskarev24-blip/Ferrum-launcher";
+
+fn github_repo_default() -> &'static str {
+    option_env!("FERRUM_GITHUB_REPO")
+        .filter(|repo| !repo.trim().is_empty() && !repo.starts_with("YOUR_NAME/"))
+        .unwrap_or(DEFAULT_GITHUB_REPO)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -79,9 +88,7 @@ impl Default for Config {
             java_path: String::new(),
             curseforge_api_key: String::new(),
             check_updates: true,
-            github_repo: option_env!("FERRUM_GITHUB_REPO")
-                .unwrap_or("YOUR_NAME/ferrum-launcher")
-                .into(),
+            github_repo: github_repo_default().into(),
             download_concurrency: 16,
             show_snapshots: false,
             store_tiles: false,
@@ -141,6 +148,11 @@ impl Config {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // Старые/локальные сборки могли сохранить шаблон YOUR_NAME/ferrum-launcher.
+        // Такой адрес невалиден и навсегда отключает проверку обновлений.
+        if c.github_repo.trim().is_empty() || c.github_repo.trim().starts_with("YOUR_NAME/") {
+            c.github_repo = github_repo_default().into();
+        }
         // Сохранённая устаревшая модель по умолчанию → новая (свою нестандартную не трогаем).
         if matches!(c.gemini_model.trim(), "" | "gemini-2.5-flash" | "gemini-2.0-flash" | "gemini-1.5-flash") {
             c.gemini_model = DEFAULT_GEMINI_MODEL.into();
@@ -157,5 +169,40 @@ impl Config {
         std::fs::create_dir_all(&paths.root)?;
         crate::util::write_atomic(&paths.config_file(), serde_json::to_string_pretty(self)?.as_bytes())?;
         Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_points_to_the_real_launcher_repository() {
+        assert_eq!(Config::default().github_repo, DEFAULT_GITHUB_REPO);
+    }
+
+    #[test]
+    fn old_placeholder_repository_is_migrated_on_load() {
+        let base = std::env::temp_dir().join(format!(
+            "ferrum-config-repo-migration-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = Paths::at(&base);
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::fs::write(
+            paths.config_file(),
+            r#"{"github_repo":"YOUR_NAME/ferrum-launcher"}"#,
+        )
+        .unwrap();
+
+        let config = Config::load(&paths);
+        assert_eq!(config.github_repo, DEFAULT_GITHUB_REPO);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
