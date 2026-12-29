@@ -565,6 +565,7 @@ pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedPro
     let paths = core.paths.clone();
     let id = inst.id.clone();
     let gd = instance::game_dir(&core.paths, &inst.id);
+    let apply_gd = gd.clone();
     let z = zip_path.clone();
     let applied = tokio::task::spawn_blocking(move || -> Result<PackUpdateBackup> {
         let sources = crate::backup::mods_sources(&paths, &id);
@@ -574,7 +575,7 @@ pub async fn update(core: &Core, inst: &Instance, meta: &PackMeta, p: &SharedPro
                 .map_err(|e| anyhow!("{}", tf!("не удалось сохранить снимок модов, обновление отменено: {}", e)))?;
             crate::backup::prune(&dest, 5);
         }
-        apply_pack_update(&z, &gd)
+        apply_pack_update(&z, &apply_gd)
     }).await;
 
     let backup = match applied {
