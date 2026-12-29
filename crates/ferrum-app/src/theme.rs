@@ -32,7 +32,7 @@ pub fn color_to_hex(color: Color32) -> String {
 
 /// Ключ, по которому можно понять, поменялись ли параметры оформления.
 pub fn appearance_key(config: &Config) -> String {
-    format!("{}|{}|{}", config.theme_mode, config.accent_color, config.ui_density)
+    format!("{}|{}|{}|{}", config.theme_mode, config.accent_color, config.ui_density, config.background_color)
 }
 
 /// Применяет оформление ко всему окну лаунчера.
