@@ -63,6 +63,15 @@ pub async fn list_loader_versions(c: &reqwest::Client, loader: Loader, mc: &str)
     }
 }
 
+/// Возвращает id только если профиль загрузчика действительно соответствует выбранным версиям.
+pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, loader_version: &str) -> Option<String> {
+    match loader {
+        Loader::Vanilla => None,
+        Loader::Fabric | Loader::Quilt => fabric::find_existing(paths, loader, mc, loader_version),
+        Loader::Forge | Loader::NeoForge => forge::find_existing(paths, loader, mc, loader_version),
+    }
+}
+
 /// Устанавливает загрузчик и возвращает id запускаемой версии (папка в `versions/`).
 #[allow(clippy::too_many_arguments)]
 pub async fn install_loader(

@@ -203,11 +203,24 @@ impl Core {
     /// Докачивает всё нужное сборке (идемпотентно; без сети работает, если всё уже на диске).
     pub async fn install_instance(&self, inst: &Instance, p: &SharedProgress) -> Result<ResolvedVersion> {
         let manifest = self.manifest_for(&inst.version_id).await;
-        if inst.loader != Loader::Vanilla && !install::version_json_path(&self.paths, &inst.version_id).exists() {
+        if inst.loader != Loader::Vanilla {
             let lv = inst.loader_version.clone().ok_or_else(|| anyhow!("{}", tr("у сборки не указана версия загрузчика")))?;
-            let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
-            let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
-            loaders::install_loader(&self.paths, &self.http, manifest.as_ref(), &java, inst.loader, &inst.mc_version, &lv, p, self.config.download_concurrency).await?;
+            // Проверяем содержимое профиля и библиотеку загрузчика, а не только наличие JSON-файла.
+            let installed = loaders::find_existing(&self.paths, inst.loader, &inst.mc_version, &lv);
+            if installed.as_deref() != Some(inst.version_id.as_str()) {
+                let manifest = manifest::load_manifest(&self.paths, &self.http).await.ok();
+                let java = self.installer_java(inst.loader, &inst.mc_version, manifest.as_ref(), p).await?;
+                let repaired = loaders::install_loader(
+                    &self.paths, &self.http, manifest.as_ref(), &java, inst.loader,
+                    &inst.mc_version, &lv, p, self.config.download_concurrency
+                ).await?;
+                if repaired != inst.version_id {
+                    bail!(
+                        "{}",
+                        tf!("загрузчик установился под профилем {}, а сборка ожидает {}; создайте сборку заново или смените версию загрузчика", repaired, inst.version_id)
+                    );
+                }
+            }
         }
         let manifest = if manifest.is_some() { manifest } else { self.manifest_for(&inst.version_id).await };
         install::prepare(&self.paths, &self.http, manifest.as_ref(), &inst.version_id, self.config.download_concurrency, p).await

@@ -13,6 +13,8 @@ use std::time::Duration;
 
 const FORGE_META: &str = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml";
 const NEO_META: &str = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
+const NEO_1201_META: &str = "https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml";
+const MAX_INSTALLER_JSON_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Версии `<version>…</version>` из maven-metadata.xml.
 pub fn parse_metadata_versions(xml: &str) -> Vec<String> {
@@ -20,34 +22,111 @@ pub fn parse_metadata_versions(xml: &str) -> Vec<String> {
     re.captures_iter(xml).map(|c| c[1].to_string()).collect()
 }
 
-/// 1.21.1 → "21.1."; 1.21 → "21.0."; 1.20.4 → "20.4."
+/// Старые версии NeoForge для Minecraft 1.20.1 публиковались под Maven-артефактом
+/// net.neoforged:forge, более новые — под net.neoforged:neoforge.
+fn is_neoforge_legacy_line(mc: &str) -> bool {
+    mc == "1.20.1"
+}
+
+/// 1.21.1 → "21.1."; 1.21 → "21.0."; 26.1 → "26.1.0."; 26.1.2 → "26.1.2."
 pub fn neoforge_prefix(mc: &str) -> String {
     let parts: Vec<&str> = mc.split('.').collect();
     if parts.first() == Some(&"1") && parts.len() >= 2 {
         let patch = parts.get(2).copied().unwrap_or("0");
         format!("{}.{}.", parts[1], patch)
+    } else if parts.len() == 2 {
+        format!("{mc}.0.")
     } else {
         format!("{mc}.")
     }
 }
 
+fn numeric_core_and_suffix(v: &str) -> (Vec<u64>, Option<&str>) {
+    let (core, suffix) = v.split_once('-').map_or((v, None), |(a, b)| (a, Some(b)));
+    let core = core.split('+').next().unwrap_or(core);
+    let parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect();
+    (parts, suffix)
+}
+
+fn compare_prerelease_desc(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let aa: Vec<&str> = a.split(|c| c == '.' || c == '-').collect();
+    let bb: Vec<&str> = b.split(|c| c == '.' || c == '-').collect();
+    for i in 0..aa.len().max(bb.len()) {
+        match (aa.get(i), bb.get(i)) {
+            (Some(x), Some(y)) => {
+                let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => yn.cmp(&xn),
+                    (Ok(_), Err(_)) => Ordering::Greater,
+                    (Err(_), Ok(_)) => Ordering::Less,
+                    (Err(_), Err(_)) => y.cmp(x),
+                };
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(_), None) => return Ordering::Less,
+            (None, Some(_)) => return Ordering::Greater,
+            (None, None) => break,
+        }
+    }
+    Ordering::Equal
+}
+
+fn compare_versions_newest(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (ap, asuf) = numeric_core_and_suffix(a);
+    let (bp, bsuf) = numeric_core_and_suffix(b);
+    // Prefer a stable build over any prerelease for the same Minecraft line.
+    // If only prereleases exist, compare their numeric parts as usual.
+    match (asuf, bsuf) {
+        (None, Some(_)) => return Ordering::Less,
+        (Some(_), None) => return Ordering::Greater,
+        _ => {}
+    }
+    for i in 0..ap.len().max(bp.len()) {
+        let order = bp.get(i).copied().unwrap_or(0).cmp(&ap.get(i).copied().unwrap_or(0));
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    match (asuf, bsuf) {
+        (Some(x), Some(y)) => compare_prerelease_desc(x, y),
+        _ => Ordering::Equal,
+    }
+}
+
+fn sort_versions_newest(versions: &mut [String]) {
+    versions.sort_by(|a, b| compare_versions_newest(a, b));
+}
+
 pub fn filter_versions(loader: Loader, mc: &str, all: Vec<String>) -> Vec<String> {
-    let mut v: Vec<String> = match loader {
+    let mut versions: Vec<String> = match loader {
         Loader::Forge => {
-            let p = format!("{mc}-");
-            all.into_iter().filter_map(|x| x.strip_prefix(&p).map(|s| s.to_string())).collect()
+            let prefix = format!("{mc}-");
+            all.into_iter().filter_map(|v| v.strip_prefix(&prefix).map(str::to_string)).collect()
         }
-        _ => {
-            let p = neoforge_prefix(mc);
-            all.into_iter().filter(|x| x.starts_with(&p)).collect()
+        Loader::NeoForge if is_neoforge_legacy_line(mc) => {
+            let prefix = format!("{mc}-");
+            all.into_iter().filter_map(|v| v.strip_prefix(&prefix).map(str::to_string)).collect()
         }
+        Loader::NeoForge => {
+            let prefix = neoforge_prefix(mc);
+            all.into_iter().filter(|v| v.starts_with(&prefix)).collect()
+        }
+        _ => Vec::new(),
     };
-    v.reverse(); // в metadata — по возрастанию
-    v
+    sort_versions_newest(&mut versions);
+    versions
 }
 
 pub async fn list_versions(c: &reqwest::Client, loader: Loader, mc: &str) -> Result<Vec<String>> {
-    let url = if loader == Loader::Forge { FORGE_META } else { NEO_META };
+    let url = match loader {
+        Loader::Forge => FORGE_META,
+        Loader::NeoForge if is_neoforge_legacy_line(mc) => NEO_1201_META,
+        Loader::NeoForge => NEO_META,
+        _ => bail!("{} не использует Maven-метаданные Forge", loader.label()),
+    };
     let xml = http::get_text(c, url).await?;
     Ok(filter_versions(loader, mc, parse_metadata_versions(&xml)))
 }
@@ -67,6 +146,12 @@ pub(crate) fn installer_url(loader: Loader, mc: &str, lv: &str) -> (String, Stri
             format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{full}/forge-{full}-installer.jar"),
             format!("forge-{full}-installer.jar"),
         )
+    } else if loader == Loader::NeoForge && is_neoforge_legacy_line(mc) {
+        let full = format!("{mc}-{lv}");
+        (
+            format!("https://maven.neoforged.net/releases/net/neoforged/forge/{full}/forge-{full}-installer.jar"),
+            format!("neoforge-{full}-installer.jar"),
+        )
     } else {
         (
             format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{lv}/neoforge-{lv}-installer.jar"),
@@ -76,29 +161,36 @@ pub(crate) fn installer_url(loader: Loader, mc: &str, lv: &str) -> (String, Stri
 }
 
 /// Ищет уже установленную версию загрузчика среди `versions/`.
+/// Одного наличия JSON недостаточно: профиль должен содержать библиотеку именно этой версии.
 pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Option<String> {
-    let key = if loader == Loader::Forge { "forge" } else { "neoforge" };
-    let lv_l = lv.to_lowercase();
+    // NeoForge 1.20.1 used the artifact name "forge" and some installer
+    // releases did not include "neoforge" in the generated profile id.
+    // The exact Maven library coordinate below is the reliable discriminator.
+    let library_prefix = match loader {
+        Loader::Forge => format!("net.minecraftforge:forge:{mc}-{lv}"),
+        Loader::NeoForge if is_neoforge_legacy_line(mc) => format!("net.neoforged:forge:{mc}-{lv}"),
+        Loader::NeoForge => format!("net.neoforged:neoforge:{lv}"),
+        _ => return None,
+    };
     for e in std::fs::read_dir(paths.versions_dir()).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let low = name.to_lowercase();
-        if !low.contains(key) || !low.contains(&lv_l) {
-            continue;
-        }
-        if loader == Loader::Forge && low.contains("neoforge") {
-            continue;
-        }
-        if !version_json_path(paths, &name).exists() {
+        if loader == Loader::Forge && (!low.contains("forge") || low.contains("neoforge")) {
             continue;
         }
         if let Ok(j) = read_version_json(paths, &name) {
             let parent_matches = j.inherits_from.as_deref().is_some_and(|parent| {
-                parent == mc
-                    // NeoForge can target a patch-level vanilla version while the UI
-                    // exposes its shortened Minecraft line (for example 26.4 -> 26.4.1).
-                    || (loader == Loader::NeoForge && parent.starts_with(&format!("{mc}.")))
+                parent == mc || (loader == Loader::NeoForge && parent.starts_with(&format!("{mc}.")))
             });
-            if parent_matches {
+            let loader_library = j.libraries.iter().find(|lib| lib.name.starts_with(&library_prefix));
+            let loader_jar_valid = loader_library
+                .and_then(|lib| maven_path(&lib.name))
+                .map(|relative| {
+                    let path = paths.libraries_dir().join(relative);
+                    path.is_file() && is_valid_jar(&path)
+                })
+                .unwrap_or(false);
+            if j.id == name && parent_matches && loader_jar_valid {
                 return Some(name);
             }
         }
@@ -142,6 +234,125 @@ pub(crate) fn installer_libraries(installer: &Path, libs_dir: &Path) -> Vec<Down
     jobs
 }
 
+/// Проверяет JAR по ZIP-структуре и читает манифест, чтобы не принять обрезанный архив.
+pub fn is_valid_jar(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::BufReader::new(file)) else { return false };
+    let Ok(mut manifest) = zip.by_name("META-INF/MANIFEST.MF") else { return false };
+    let mut bytes = Vec::new();
+    manifest.read_to_end(&mut bytes).is_ok() && !bytes.is_empty()
+}
+
+/// Качает JAR с проверкой SHA-1 (если Maven его предоставляет) и проверкой структуры архива.
+/// Невалидный старый кэш удаляется до повторной загрузки.
+pub async fn download_valid_jar(
+    c: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha1: Option<&str>,
+    progress: Option<&SharedProgress>,
+) -> Result<()> {
+    if dest.exists() {
+        let checksum_ok = sha1.map(|expected| {
+            http::file_sha1(dest).is_ok_and(|got| got.eq_ignore_ascii_case(expected))
+        }).unwrap_or(true);
+        if is_valid_jar(dest) && checksum_ok {
+            return Ok(());
+        }
+        std::fs::remove_file(dest)?;
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    http::download_file(c, url, dest, sha1, progress).await?;
+    if !is_valid_jar(dest) {
+        let _ = std::fs::remove_file(dest);
+        bail!("загруженный файл не является корректным JAR: {url}");
+    }
+    if let Some(expected) = sha1 {
+        let got = http::file_sha1(dest)?;
+        if !got.eq_ignore_ascii_case(expected) {
+            let _ = std::fs::remove_file(dest);
+            bail!("SHA-1 установщика не совпал: ожидалось {expected}, получено {got}");
+        }
+    }
+    Ok(())
+}
+
+fn parse_sha1(text: &str) -> Option<String> {
+    text.split(|c: char| !c.is_ascii_hexdigit())
+        .find(|token| token.len() == 40)
+        .map(str::to_ascii_lowercase)
+}
+
+/// Проверяет, что JAR содержит узнаваемый корректный JSON-файл установщика.
+fn validate_installer_profile(installer: &Path) -> Result<()> {
+    let file = std::fs::File::open(installer)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .context("установщик не является корректным ZIP/JAR-архивом")?;
+    let mut valid = false;
+    for name in ["install_profile.json", "version.json"] {
+        let Ok(mut entry) = zip.by_name(name) else { continue };
+        let mut bytes = Vec::new();
+        (&mut entry).take(MAX_INSTALLER_JSON_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_INSTALLER_JSON_BYTES {
+            bail!("файл {name} внутри установщика слишком большой");
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{name} внутри установщика повреждён"))?;
+        let recognized = if name == "install_profile.json" {
+            value.get("install").is_some()
+                || value.get("versionInfo").is_some()
+                || value.get("libraries").is_some()
+        } else {
+            value.get("id").and_then(|v| v.as_str()).is_some()
+                && value.get("libraries").and_then(|v| v.as_array()).is_some()
+        };
+        valid |= recognized;
+    }
+    if !valid {
+        bail!("в установщике отсутствуют поддерживаемые install_profile.json/version.json");
+    }
+    Ok(())
+}
+
+/// Загружает и проверяет установщик по Maven coordinates. SHA-1 берётся из стандартного sidecar-файла.
+pub async fn download_installer(
+    c: &reqwest::Client,
+    cache_dir: &Path,
+    loader: Loader,
+    mc: &str,
+    lv: &str,
+    progress: Option<&SharedProgress>,
+) -> Result<PathBuf> {
+    let (url, filename) = installer_url(loader, mc, lv);
+    let dest = cache_dir.join(filename);
+    let sha1 = http::get_text(c, &format!("{url}.sha1"))
+        .await
+        .ok()
+        .and_then(|body| parse_sha1(&body));
+
+    // Проверяем не только ZIP/JAR-манифест, но и содержимое установочного профиля
+    // до того, как доверять уже существующему файлу из кэша.
+    if dest.exists() {
+        let checksum_ok = sha1.as_deref().map(|expected| {
+            http::file_sha1(&dest).is_ok_and(|got| got.eq_ignore_ascii_case(expected))
+        }).unwrap_or(true);
+        if !is_valid_jar(&dest) || !checksum_ok || validate_installer_profile(&dest).is_err() {
+            std::fs::remove_file(&dest)?;
+        } else {
+            return Ok(dest);
+        }
+    }
+
+    download_valid_jar(c, &url, &dest, sha1.as_deref(), progress).await?;
+    if let Err(error) = validate_installer_profile(&dest) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(error.context("структура установщика не распознана"));
+    }
+    Ok(dest)
+}
+
 /// Заранее скачивает библиотеки установщика. Чего не вышло — установщик попробует сам.
 pub(crate) async fn prefetch_libraries(
     c: &reqwest::Client,
@@ -181,9 +392,7 @@ pub async fn install(
         return Ok(id);
     }
     progress.set_label(&crate::tf!("Загрузка установщика {}", loader.label()));
-    let (url, fname) = installer_url(loader, mc, lv);
-    let installer = paths.cache_dir().join(fname);
-    http::download_file(c, &url, &installer, None, Some(progress)).await?;
+    let installer = download_installer(c, &paths.cache_dir(), loader, mc, lv, Some(progress)).await?;
 
     if loader == Loader::Forge && is_legacy(mc) && has_legacy_version_info(&installer)? {
         let (p, i) = (paths.clone(), installer.clone());
@@ -238,10 +447,17 @@ fn has_legacy_version_info(installer: &Path) -> Result<bool> {
         Err(_) => return Ok(false),
     };
     let mut text = String::new();
-    entry.read_to_string(&mut text)?;
+    (&mut entry).take(MAX_INSTALLER_JSON_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_INSTALLER_JSON_BYTES {
+        return Ok(false);
+    }
     let profile: serde_json::Value =
         serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
-    Ok(profile.get("versionInfo").is_some())
+    let install = &profile["install"];
+    Ok(profile["versionInfo"].as_object().is_some()
+        && profile["versionInfo"]["id"].as_str().is_some()
+        && install["path"].as_str().is_some()
+        && install["filePath"].as_str().is_some())
 }
 
 /// Старый Forge (1.7.10 … 1.12.2): достаём versionInfo и universal-jar прямо из установщика.
@@ -290,6 +506,33 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+
+    fn write_test_jar(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        archive.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"Manifest-Version: 1.0\n").unwrap();
+        archive.finish().unwrap();
+    }
+
+    #[test]
+    fn jar_validation_requires_a_readable_manifest() {
+        let dir = std::env::temp_dir().join(format!("ferrum-jar-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.jar");
+        std::fs::write(&bad, b"not a jar").unwrap();
+        assert!(!is_valid_jar(&bad));
+
+        let good = dir.join("good.jar");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&good).unwrap());
+        archive.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"Manifest-Version: 1.0\n").unwrap();
+        archive.finish().unwrap();
+        assert!(is_valid_jar(&good));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn metadata_and_filters() {
         let xml = "<versions><version>1.20.1-47.2.0</version><version>1.20.1-47.3.0</version><version>1.19.2-43.2.0</version></versions>";
@@ -298,6 +541,49 @@ mod tests {
         let neo = vec!["21.0.5".to_string(), "21.1.10".to_string(), "21.1.172".to_string(), "20.4.9".to_string()];
         assert_eq!(filter_versions(Loader::NeoForge, "1.21.1", neo), vec!["21.1.172", "21.1.10"]);
         assert_eq!(neoforge_prefix("1.21"), "21.0.");
+        assert_eq!(neoforge_prefix("26.1"), "26.1.0.");
+        assert_eq!(neoforge_prefix("26.1.2"), "26.1.2.");
+
+        let neo26 = vec![
+            "26.3.0.90".to_string(),
+            "26.3.0.102".to_string(),
+            "26.3.0.100-beta".to_string(),
+            "26.3.0.99".to_string(),
+        ];
+        assert_eq!(
+            filter_versions(Loader::NeoForge, "26.3", neo26),
+            vec!["26.3.0.102", "26.3.0.99", "26.3.0.90", "26.3.0.100-beta"]
+        );
+        let legacy_neo = vec!["1.20.1-47.1.54".to_string(), "1.20.1-47.1.106".to_string()];
+        assert_eq!(filter_versions(Loader::NeoForge, "1.20.1", legacy_neo), vec!["47.1.106", "47.1.54"]);
+        assert_eq!(
+            installer_url(Loader::NeoForge, "1.20.1", "47.1.106").0,
+            "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar"
+        );
+        assert_eq!(parse_sha1(&"0".repeat(40)).unwrap(), "0".repeat(40));
+        let current_forge = vec![
+            "26.4.1-68.0.0".to_string(),
+            "26.4.1-68.0.2".to_string(),
+            "26.4.0-67.0.5".to_string(),
+        ];
+        assert_eq!(
+            filter_versions(Loader::Forge, "26.4.1", current_forge),
+            vec!["68.0.2", "68.0.0"]
+        );
+
+        let old_forge = vec![
+            "1.7.10-10.13.4.1558-1.7.10".to_string(),
+            "1.7.10-10.13.4.1614-1.7.10".to_string(),
+            "1.6.4-9.11.1.965-1.6.4".to_string(),
+        ];
+        assert_eq!(
+            filter_versions(Loader::Forge, "1.7.10", old_forge),
+            vec!["10.13.4.1614-1.7.10", "10.13.4.1558-1.7.10"]
+        );
+        assert_eq!(
+            installer_url(Loader::Forge, "1.7.10", "10.13.4.1614-1.7.10").0,
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10-installer.jar"
+        );
     }
 
     #[test]
@@ -335,12 +621,38 @@ mod tests {
         std::fs::create_dir_all(&version_dir).unwrap();
         std::fs::write(
             version_dir.join("26.4.1.7-neoforge.json"),
-            r#"{"id":"26.4.1.7-neoforge","inheritsFrom":"26.4.1","mainClass":"net.neoforged.fml.loading.targets.CommonLaunchHandler"}"#,
+            r#"{"id":"26.4.1.7-neoforge","inheritsFrom":"26.4.1","mainClass":"net.neoforged.fml.loading.targets.CommonLaunchHandler","libraries":[{"name":"net.neoforged:neoforge:26.4.1.7"}]}"#,
         ).unwrap();
+        write_test_jar(
+            &paths.libraries_dir().join(maven_path("net.neoforged:neoforge:26.4.1.7").unwrap()),
+        );
 
         assert_eq!(
             find_existing(&paths, Loader::NeoForge, "26.4", "26.4.1.7").as_deref(),
             Some("26.4.1.7-neoforge")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neoforge_legacy_profile_is_detected_by_its_maven_coordinate() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-neoforge-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::at(dir.join("data"));
+        let id = "1.20.1-47.1.106";
+        let version_dir = paths.versions_dir().join(id);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(format!("{id}.json")),
+            r#"{"id":"1.20.1-47.1.106","inheritsFrom":"1.20.1","mainClass":"net.neoforged.fml.loading.targets.CommonLaunchHandler","libraries":[{"name":"net.neoforged:forge:1.20.1-47.1.106"}]}"#,
+        ).unwrap();
+        write_test_jar(
+            &paths.libraries_dir().join(maven_path("net.neoforged:forge:1.20.1-47.1.106").unwrap()),
+        );
+
+        assert_eq!(
+            find_existing(&paths, Loader::NeoForge, "1.20.1", "47.1.106").as_deref(),
+            Some(id)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

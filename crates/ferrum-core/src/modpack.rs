@@ -91,15 +91,32 @@ struct MrEnv {
 pub fn parse_mrpack(json: &str) -> Result<PackSpec> {
     let idx: MrIndex = serde_json::from_str(json).with_context(|| tr("modrinth.index.json повреждён"))?;
     let mc = idx.dependencies.get("minecraft").cloned().ok_or_else(|| anyhow!("{}", tr("в сборке не указана версия Minecraft")))?;
-    let (loader, lv) = [
+    let supported = [
         ("fabric-loader", Loader::Fabric),
         ("quilt-loader", Loader::Quilt),
         ("neoforge", Loader::NeoForge),
         ("forge", Loader::Forge),
-    ]
-    .iter()
-    .find_map(|(k, l)| idx.dependencies.get(*k).map(|v| (*l, v.clone())))
-    .unwrap_or((Loader::Vanilla, String::new()));
+    ];
+    let selected: Vec<(Loader, String)> = supported
+        .iter()
+        .filter_map(|(key, loader)| idx.dependencies.get(*key).map(|version| (*loader, version.clone())))
+        .collect();
+    if selected.len() > 1 {
+        bail!("{}", tr("сборка указывает сразу несколько загрузчиков Minecraft; выберите совместимую сборку вручную"));
+    }
+    let unsupported: Vec<&str> = idx.dependencies.keys().map(String::as_str).filter(|key| {
+        let lower = key.to_ascii_lowercase();
+        ["optifine", "liteloader", "rift", "legacy-fabric", "babric"].contains(&lower.as_str())
+            || (lower.ends_with("-loader")
+                && !supported.iter().any(|(supported_key, _)| *supported_key == lower.as_str()))
+    }).collect();
+    if !unsupported.is_empty() {
+        bail!(
+            "{}",
+            tf!("сборка требует неподдерживаемый загрузчик или модовую платформу: {}", unsupported.join(", "))
+        );
+    }
+    let (loader, lv) = selected.into_iter().next().unwrap_or((Loader::Vanilla, String::new()));
     let files = idx
         .files
         .into_iter()
@@ -168,14 +185,18 @@ pub fn parse_cf_loader(id: &str) -> Option<(Loader, String)> {
 
 pub fn parse_cf_manifest(json: &str) -> Result<PackSpec> {
     let m: CfManifest = serde_json::from_str(json).with_context(|| tr("manifest.json повреждён"))?;
-    let picked = m
+    let selected = m
         .minecraft
         .mod_loaders
         .iter()
         .find(|l| l.primary)
-        .or(m.minecraft.mod_loaders.first())
-        .and_then(|l| parse_cf_loader(&l.id));
-    let (loader, lv) = picked.unwrap_or((Loader::Vanilla, String::new()));
+        .or(m.minecraft.mod_loaders.first());
+    let (loader, lv) = match selected {
+        None => (Loader::Vanilla, String::new()),
+        Some(entry) => parse_cf_loader(&entry.id).ok_or_else(|| {
+            anyhow!("{}", tf!("тип загрузчика CurseForge «{}» пока не поддерживается", entry.id))
+        })?,
+    };
     let files = m
         .files
         .into_iter()
@@ -244,6 +265,16 @@ fn read_zip_text(archive: &Path, name: &str) -> Result<Option<String>> {
         bail!("{}", tr("описание сборки слишком большое"));
     }
     Ok(Some(String::from_utf8_lossy(&buf).trim_start_matches('\u{feff}').to_string()))
+}
+
+/// Проверяет, содержит ли ZIP стандартный манифест Modrinth или CurseForge.
+/// Нужно отличать ошибку неподдерживаемой сборки от обычного произвольного ZIP.
+pub fn has_standard_manifest(archive: &Path) -> Result<bool> {
+    let file = std::fs::File::open(archive)
+        .with_context(|| tf!("не удалось открыть {}", archive.display()))?;
+    let zip = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .with_context(|| tr("файл не является zip-архивом"))?;
+    Ok(zip.file_names().any(|name| name == "modrinth.index.json" || name == "manifest.json"))
 }
 
 /// Определяет формат архива и читает его описание (файлы CurseForge ещё не разрешены).
@@ -316,6 +347,28 @@ pub fn pick_version(list: &[String], wanted: &str) -> String {
         .or_else(|| list.iter().find(|v| v.starts_with(&format!("{wanted}-"))))
         .cloned()
         .unwrap_or_else(|| wanted.to_string())
+}
+
+/// Выбирает только версию, которую официальный список действительно предлагает для этой игры.
+/// Для старых Forge-версий учитывает полную Maven-версию с суффиксом Minecraft.
+pub fn resolve_loader_version(
+    list: &[String],
+    wanted: &str,
+    loader: Loader,
+    mc: &str,
+) -> Result<String> {
+    if list.is_empty() {
+        bail!("{}", tf!("для загрузчика {} нет доступных версий под Minecraft {}", loader.label(), mc));
+    }
+    let normalized = wanted.strip_prefix(&format!("{mc}-")).unwrap_or(wanted);
+    let selected = pick_version(list, normalized);
+    if !list.iter().any(|version| version == &selected) {
+        bail!(
+            "{}",
+            tf!("версия загрузчика {} для Minecraft {} не найдена в официальном списке совместимых версий: {}", loader.label(), mc, wanted)
+        );
+    }
+    Ok(selected)
 }
 
 fn record(source: &str, project: String, file_id: String, title: &str, f: &PackFile) -> InstalledRecord {
@@ -419,8 +472,10 @@ pub async fn import(core: &Core, archive: &Path, name: Option<&str>, p: &SharedP
     let lv = if spec.loader == Loader::Vanilla {
         None
     } else {
-        let list = crate::loaders::list_loader_versions(&core.http, spec.loader, &spec.mc_version).await.unwrap_or_default();
-        Some(pick_version(&list, &spec.loader_version))
+        let list = crate::loaders::list_loader_versions(&core.http, spec.loader, &spec.mc_version)
+            .await
+            .with_context(|| tf!("не удалось получить совместимые версии {}", spec.loader.label()))?;
+        Some(resolve_loader_version(&list, &spec.loader_version, spec.loader, &spec.mc_version)?)
     };
     let inst = core.create_instance(&display, &spec.mc_version, spec.loader, lv, p).await?;
 
@@ -589,6 +644,15 @@ mod tests {
         assert_eq!(parse_cf_loader("neoforge-21.1.172"), Some((Loader::NeoForge, "21.1.172".into())));
         assert_eq!(parse_cf_loader("fabric-0.15.11"), Some((Loader::Fabric, "0.15.11".into())));
         assert!(parse_cf_loader("weird-1").is_none());
+        assert!(parse_cf_manifest(
+            r#"{"minecraft":{"version":"1.20.1","modLoaders":[{"id":"liteloader-1.0","primary":true}]}}"#
+        ).is_err());
+        assert!(parse_mrpack(
+            r#"{"name":"Unsupported","dependencies":{"minecraft":"1.20.1","optifine":"HD_U_I6"}}"#
+        ).is_err());
+        assert!(parse_mrpack(
+            r#"{"name":"Conflicting","dependencies":{"minecraft":"1.20.1","forge":"47.2.0","fabric-loader":"0.16.0"}}"#
+        ).is_err());
     }
 
     #[test]
@@ -616,6 +680,12 @@ mod tests {
         assert_eq!(pick_version(&l, "10.13.3.0-1.7.10"), "10.13.3.0-1.7.10");
         assert_eq!(pick_version(&l, "9.9"), "9.9");
         assert_eq!(pick_version(&l, ""), "10.13.4.1614-1.7.10");
+        assert_eq!(
+            resolve_loader_version(&l, "10.13.4.1614", Loader::Forge, "1.7.10").unwrap(),
+            "10.13.4.1614-1.7.10"
+        );
+        assert!(resolve_loader_version(&l, "10.13.4.9999", Loader::Forge, "1.7.10").is_err());
+        assert!(resolve_loader_version(&[], "", Loader::Quilt, "1.20.1").is_err());
     }
 
     #[test]

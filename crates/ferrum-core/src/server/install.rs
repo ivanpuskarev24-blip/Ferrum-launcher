@@ -60,7 +60,12 @@ struct QuiltInstaller {
 
 /// Самый новый установщик Quilt из списка метаданных (новые первыми).
 fn pick_quilt_installer(list: &[QuiltInstaller]) -> Option<&QuiltInstaller> {
-    list.iter().find(|i| !i.version.contains("beta") && !i.version.contains("alpha")).or(list.first())
+    list.iter()
+        .find(|i| {
+            let version = i.version.to_ascii_lowercase();
+            !version.contains("beta") && !version.contains("alpha")
+        })
+        .or(list.first())
 }
 
 /// Аргументы установщика Quilt для сервера: файл `quilt-server-launch.jar` появится в `dir`.
@@ -136,7 +141,7 @@ pub async fn install_server(
                 .or(installers.first())
                 .ok_or_else(|| anyhow!("{}", tr("не найден установщик Fabric")))?;
             let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{lv}/{}/server/jar", inst.version);
-            http::download_file(c, &url, &dir.join("fabric-server-launch.jar"), None, Some(progress)).await?;
+            forge::download_valid_jar(c, &url, &dir.join("fabric-server-launch.jar"), None, Some(progress)).await?;
         }
         ServerCore::Quilt => {
             let lv = match &entry.core_version {
@@ -150,7 +155,7 @@ pub async fn install_server(
             let list: Vec<QuiltInstaller> = http::get_json(c, "https://meta.quiltmc.org/v3/versions/installer").await?;
             let inst = pick_quilt_installer(&list).ok_or_else(|| anyhow!("{}", tr("не найден установщик Quilt")))?;
             let installer = paths.cache_dir().join(format!("quilt-installer-{}.jar", inst.version));
-            http::download_file(c, &inst.url, &installer, None, Some(progress)).await?;
+            forge::download_valid_jar(c, &inst.url, &installer, None, Some(progress)).await?;
             progress.set_label(&tr("Установка сервера Quilt (качается игра и библиотеки)"));
             let mut cmd = tokio::process::Command::new(java);
             cmd.args(quilt_install_args(&installer, mc, &lv, &dir)).current_dir(&dir).stdin(std::process::Stdio::null());
@@ -159,10 +164,10 @@ pub async fn install_server(
                 .await
                 .map_err(|_| anyhow!("{}", tr("установщик Quilt завис (15 минут)")))?
                 .with_context(|| tf!("не удалось запустить Java: {}", java.display()))?;
-            if !dir.join("quilt-server-launch.jar").is_file() {
+            if !out.status.success() || !forge::is_valid_jar(&dir.join("quilt-server-launch.jar")) {
                 let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 let tail: Vec<&str> = text.lines().rev().take(12).collect();
-                bail!("{}", tf!("установщик Quilt не создал файлы сервера (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                bail!("{}", tf!("установщик Quilt не создал корректный JAR сервера (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
             }
         }
         ServerCore::Forge | ServerCore::NeoForge => {
@@ -175,9 +180,7 @@ pub async fn install_server(
                     .next()
                     .ok_or_else(|| anyhow!("{}", tf!("для {} нет версий под {}", loader.label(), mc)))?,
             };
-            let (url, fname) = forge::installer_url(loader, mc, &lv);
-            let installer = paths.cache_dir().join(fname);
-            http::download_file(c, &url, &installer, None, Some(progress)).await?;
+            let installer = forge::download_installer(c, &paths.cache_dir(), loader, mc, &lv, Some(progress)).await?;
             if loader == Loader::Forge && forge::is_legacy(mc) {
                 // старые установщики качают ванильный сервер с мёртвого адреса — кладём jar заранее
                 vanilla_server_jar(paths, c, manifest, mc, &dir.join(format!("minecraft_server.{mc}.jar")), progress).await?;
@@ -191,19 +194,44 @@ pub async fn install_server(
                 .await
                 .map_err(|_| anyhow!("{}", tr("установщик завис (15 минут)")))?
                 .with_context(|| tf!("не удалось запустить Java: {}", java.display()))?;
-            if detect_launch(&dir).is_err() {
+            if !out.status.success() || verify_modded_server_install(&dir).is_err() {
                 let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
                 let tail: Vec<&str> = text.lines().rev().take(12).collect();
-                bail!("{}", tf!("установщик не создал файлы сервера (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
+                bail!("{}", tf!("установщик не создал файлы сервера Forge/NeoForge (код {}):\n{}", format!("{:?}", out.status.code()), tail.into_iter().rev().collect::<Vec<_>>().join("\n")));
             }
         }
     }
     Ok(())
 }
 
+/// Не принимаем заранее скачанный vanilla server.jar за успешно установленный Forge/NeoForge.
+fn verify_modded_server_install(dir: &Path) -> Result<()> {
+    if let Some(args) = find_args_file(dir) {
+        let path = dir.join(args);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("не удалось прочитать {}", path.display()))?;
+        if text.trim().is_empty() {
+            bail!("файл аргументов загрузчика пуст: {}", path.display());
+        }
+        return Ok(());
+    }
+
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if (name.starts_with("forge-") || name.starts_with("neoforge-"))
+            && name.ends_with(".jar")
+            && !name.contains("installer")
+            && forge::is_valid_jar(&entry.path())
+        {
+            return Ok(());
+        }
+    }
+    bail!("нет аргументов запуска или JAR установленного Forge/NeoForge")
+}
+
 fn find_args_file(dir: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) { "win_args.txt" } else { "unix_args.txt" };
-    for vendor in ["net/minecraftforge/forge", "net/neoforged/neoforge"] {
+    for vendor in ["net/minecraftforge/forge", "net/neoforged/neoforge", "net/neoforged/forge"] {
         let base = dir.join("libraries").join(vendor);
         if let Ok(rd) = std::fs::read_dir(&base) {
             for e in rd.flatten() {
@@ -266,6 +294,23 @@ mod tests {
         let a = quilt_install_args(Path::new("/c/q.jar"), "1.20.1", "0.26.0", Path::new("/s"));
         assert_eq!(a[2..6], ["install", "server", "1.20.1", "0.26.0"]);
         assert!(a.contains(&"--download-server".to_string()) && a.contains(&"--install-dir=/s".to_string()));
+    }
+
+
+    #[test]
+    fn modded_server_validation_does_not_accept_vanilla_jar_alone() {
+        let dir = std::env::temp_dir().join(format!("ferrum-verify-server-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("server.jar"), b"vanilla only").unwrap();
+        assert!(verify_modded_server_install(&dir).is_err());
+
+        let args = dir.join("libraries/net/neoforged/forge/1.20.1-47.1.106");
+        std::fs::create_dir_all(&args).unwrap();
+        let name = if cfg!(windows) { "win_args.txt" } else { "unix_args.txt" };
+        std::fs::write(args.join(name), b"-p libraries\n").unwrap();
+        assert!(verify_modded_server_install(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

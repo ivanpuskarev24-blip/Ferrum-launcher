@@ -482,29 +482,40 @@ pub async fn prepare(core: &Core, source: &Path, p: &SharedProgress) -> Result<C
     let name = guess_name(source);
     let lower = source.to_string_lossy().to_lowercase();
     if source.is_file() && (lower.ends_with(".mrpack") || lower.ends_with(".zip")) {
-        if let Ok(spec) = modpack::inspect(source) {
-            let kind = if spec.format == PackFormat::Modrinth { PlanKind::Modrinth } else { PlanKind::CurseForge };
-            return Ok(CustomPlan {
-                kind,
-                source: source.to_path_buf(),
-                staging: None,
-                game_root: source.to_path_buf(),
-                mods_in_root: false,
-                name: if spec.name.is_empty() { name } else { spec.name.clone() },
-                mc_version: Some(spec.mc_version.clone()),
-                mc_confident: true,
-                loader: Some(spec.loader),
-                loader_version: if spec.loader_version.is_empty() { None } else { Some(spec.loader_version.clone()) },
-                icon: None,
-                mod_count: spec.files.len(),
-                notes: vec![tf!(
-                    "Распознал готовую сборку {} — установлю по её описанию",
-                    if kind == PlanKind::Modrinth { "Modrinth" } else { "CurseForge" }
-                )],
-                warnings: vec![],
-                is_server_pack: false,
-                server_hint: ServerHint::default(),
-            });
+        match modpack::inspect(source) {
+            Ok(spec) => {
+                let kind = if spec.format == PackFormat::Modrinth { PlanKind::Modrinth } else { PlanKind::CurseForge };
+                return Ok(CustomPlan {
+                    kind,
+                    source: source.to_path_buf(),
+                    staging: None,
+                    game_root: source.to_path_buf(),
+                    mods_in_root: false,
+                    name: if spec.name.is_empty() { name } else { spec.name.clone() },
+                    mc_version: Some(spec.mc_version.clone()),
+                    mc_confident: true,
+                    loader: Some(spec.loader),
+                    loader_version: if spec.loader_version.is_empty() { None } else { Some(spec.loader_version.clone()) },
+                    icon: None,
+                    mod_count: spec.files.len(),
+                    notes: vec![tf!(
+                        "Распознал готовую сборку {} — установлю по её описанию",
+                        if kind == PlanKind::Modrinth { "Modrinth" } else { "CurseForge" }
+                    )],
+                    warnings: vec![],
+                    is_server_pack: false,
+                    server_hint: ServerHint::default(),
+                });
+            }
+            Err(error) => {
+                // Не превращаем распознанный, но неподдерживаемый mrpack/CurseForge pack
+                // в обычный ZIP: иначе он мог бы обойти проверку типа загрузчика.
+                let is_standard = lower.ends_with(".mrpack")
+                    || modpack::has_standard_manifest(source).unwrap_or(false);
+                if is_standard {
+                    return Err(error);
+                }
+            }
         }
     }
     let (root, staging) = if source.is_dir() {
@@ -556,13 +567,22 @@ pub fn discard(plan: &CustomPlan) {
 
 /// Версия Minecraft по версии NeoForge: 21.1.172 → 1.21.1; 21.0.5 → 1.21.
 fn neoforge_mc(v: &str) -> Option<String> {
-    let mut it = v.split('.');
+    let mut it = v.split('-').next()?.split('.');
     let major: u32 = it.next()?.parse().ok()?;
-    let minor: u32 = it.next()?.split('-').next()?.parse().ok()?;
-    if !(19..26).contains(&major) {
-        return None;
+    let minor: u32 = it.next()?.parse().ok()?;
+    if (19..26).contains(&major) {
+        return Some(if minor == 0 { format!("1.{major}") } else { format!("1.{major}.{minor}") });
     }
-    Some(if minor == 0 { format!("1.{major}") } else { format!("1.{major}.{minor}") })
+    if major >= 26 {
+        let patch: u32 = it.next().unwrap_or("0").parse().ok()?;
+        // NeoForge 26.x uses four components: the first three identify the game line.
+        return Some(if patch == 0 {
+            format!("{major}.{minor}")
+        } else {
+            format!("{major}.{minor}.{patch}")
+        });
+    }
+    None
 }
 
 /// `-Xmx6G` / `-Xmx4096M` → МБ.
@@ -582,7 +602,33 @@ pub fn detect_server_core(root: &Path) -> ServerHint {
     let forge = regex::Regex::new(r"^forge-(1\.\d+(?:\.\d+)?)-([\w.\-]+?)(?:-universal|-installer|-server|-shim)?\.jar$").unwrap();
     let neo = regex::Regex::new(r"^neoforge-([\d.]+(?:-beta)?)(?:-universal|-installer|-server|-shim)?\.jar$").unwrap();
     let paper = regex::Regex::new(r"^(paper|purpur)-(1\.\d+(?:\.\d+)?)-(\d+)\.jar$").unwrap();
+
+    // Ignore Maven metadata files and inspect only version directories.
+    let sub = |p: &str| {
+        let mut versions: Vec<String> = std::fs::read_dir(root.join(p))
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        versions.sort();
+        versions.pop()
+    };
+
+    // NeoForge 1.20.1 used net/neoforged/forge, so its root Forge-named JAR
+    // must not be detected as Minecraft Forge when that directory is present.
+    if let Some(version) = sub("libraries/net/neoforged/forge") {
+        if let Some((mc, loader_version)) = version.split_once('-') {
+            hint.core = Some(ServerCore::NeoForge);
+            hint.mc_version = Some(mc.to_string());
+            hint.core_version = Some(loader_version.to_string());
+        }
+    }
+
     for n in &names {
+        if hint.core.is_some() {
+            break;
+        }
         if let Some(c) = forge.captures(n) {
             hint.core = Some(ServerCore::Forge);
             hint.mc_version = Some(c[1].to_string());
@@ -605,7 +651,6 @@ pub fn detect_server_core(root: &Path) -> ServerHint {
     }
     if hint.core.is_none() {
         // установщики Forge/NeoForge кладут версию в libraries/…
-        let sub = |p: &str| std::fs::read_dir(root.join(p)).ok().and_then(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).next());
         if let Some(d) = sub("libraries/net/minecraftforge/forge") {
             if let Some((mc, v)) = d.split_once('-') {
                 hint.core = Some(ServerCore::Forge);
@@ -729,8 +774,10 @@ async fn install_inner(core: &Core, plan: &CustomPlan, choice: &InstallChoice, p
         let wanted = choice.loader_version.clone().or_else(|| if Some(choice.loader) == plan.loader { plan.loader_version.clone() } else { None });
         match wanted {
             Some(w) => {
-                let list = crate::loaders::list_loader_versions(&core.http, choice.loader, &choice.mc_version).await.unwrap_or_default();
-                Some(modpack::pick_version(&list, &w))
+                let list = crate::loaders::list_loader_versions(&core.http, choice.loader, &choice.mc_version)
+                    .await
+                    .with_context(|| tf!("не удалось получить совместимые версии {}", choice.loader.label()))?;
+                Some(modpack::resolve_loader_version(&list, &w, choice.loader, &choice.mc_version)?)
             }
             None => None,
         }
@@ -796,8 +843,10 @@ async fn install_server_inner(core: &Core, plan: &CustomPlan, choice: &ServerCho
     // версия ядра из сборки приводится к формату списка версий
     let core_version = match (&core_version, choice.core.loader()) {
         (Some(w), Some(l)) => {
-            let list = crate::loaders::list_loader_versions(&core.http, l, &choice.mc_version).await.unwrap_or_default();
-            Some(modpack::pick_version(&list, w))
+            let list = crate::loaders::list_loader_versions(&core.http, l, &choice.mc_version)
+                .await
+                .with_context(|| tf!("не удалось получить совместимые версии {}", l.label()))?;
+            Some(modpack::resolve_loader_version(&list, w, l, &choice.mc_version)?)
         }
         (v, _) => v.clone(),
     };
@@ -843,6 +892,27 @@ mod tests {
 
     fn fabric_jar(id: &str, mc: &str) -> Vec<u8> {
         make_jar(&[("fabric.mod.json", format!(r#"{{"id":"{id}","name":"{id}","version":"1.0","depends":{{"minecraft":"~{mc}"}}}}"#).as_bytes())])
+    }
+
+    #[test]
+    fn neoforge_version_to_minecraft_supports_old_and_new_schemes() {
+        assert_eq!(neoforge_mc("21.1.172"), Some("1.21.1".into()));
+        assert_eq!(neoforge_mc("20.2.93"), Some("1.20.2".into()));
+        assert_eq!(neoforge_mc("26.1.0.10-beta"), Some("26.1".into()));
+        assert_eq!(neoforge_mc("26.4.1.4-beta"), Some("26.4.1".into()));
+    }
+
+    #[test]
+    fn legacy_neoforge_server_directory_is_not_mistaken_for_forge() {
+        let dir = tmp("legacy-neo-server");
+        let path = dir.join("libraries/net/neoforged/forge/1.20.1-47.1.106");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(dir.join("forge-1.20.1-47.1.106-universal.jar"), b"stub").unwrap();
+        let hint = detect_server_core(&dir);
+        assert_eq!(hint.core, Some(ServerCore::NeoForge));
+        assert_eq!(hint.mc_version.as_deref(), Some("1.20.1"));
+        assert_eq!(hint.core_version.as_deref(), Some("47.1.106"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
