@@ -62,13 +62,44 @@ fn same_game(i: &Instance, inv: &Invite) -> bool {
     i.mc_version == inv.mc_version && i.loader == inv.loader && (inv.loader_version.is_none() || i.loader_version == inv.loader_version)
 }
 
-/// Своя сборка с той же версией, загрузчиком и ровно тем же набором включённых модов.
+fn resourcepack_fingerprints(game_dir: &Path) -> Vec<(u64, String)> {
+    fn walk(dir: &Path, out: &mut Vec<(u64, String)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() { continue; }
+            if kind.is_dir() {
+                walk(&path, out);
+            } else if kind.is_file() {
+                if let (Ok(meta), Ok(hash)) = (entry.metadata(), http::file_sha1(&path)) {
+                    out.push((meta.len(), hash.to_lowercase()));
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&game_dir.join("resourcepacks"), &mut files);
+    files.sort();
+    files
+}
+
+/// Своя сборка с той же версией, загрузчиком, модами и ресурспаками.
 fn find_same(paths: &Paths, inv: &Invite) -> Option<Instance> {
     let mut want: Vec<(u64, String)> = inv.files.iter().filter(|f| is_mod(f)).map(|f| (f.size, f.sha1.to_lowercase())).collect();
     want.sort();
     let want_sizes: Vec<u64> = want.iter().map(|w| w.0).collect();
+    let mut want_resourcepacks: Vec<(u64, String)> = inv.files.iter()
+        .filter(|f| f.path.starts_with("resourcepacks/"))
+        .map(|f| (f.size, f.sha1.to_lowercase()))
+        .collect();
+    want_resourcepacks.sort();
     instance::list(paths).into_iter().filter(|i| i.join_host.is_none() && same_game(i, inv)).find(|i| {
-        let files = share::mod_files(&instance::game_dir(paths, &i.id));
+        let game_dir = instance::game_dir(paths, &i.id);
+        if resourcepack_fingerprints(&game_dir) != want_resourcepacks {
+            return false;
+        }
+        let files = share::mod_files(&game_dir);
         let size = |p: &Path| p.metadata().map(|m| m.len()).unwrap_or(0);
         // сначала размеры: хэшировать каждую сборку целиком незачем
         let mut sizes: Vec<u64> = files.iter().map(|p| size(p)).collect();
@@ -554,6 +585,7 @@ mod tests {
         let core = Core::new(Paths::at(base.join("friend")), Config::default()).unwrap();
         let host_game = base.join("host");
         write(&host_game, "mods/a.jar", &jar("a", "1"));
+        write(&host_game, "resourcepacks/MapPack.zip", b"map-resourcepack");
         let inv = Share::build(invite(), 1, Some(&host_game), &Default::default()).invite.clone();
 
         let extra = instance(&core, "С лишним модом", None);
@@ -564,6 +596,8 @@ mod tests {
         let same = instance(&core, "Та же", None);
         write(&instance::mods_dir(&core.paths, &same.id), "other-name.jar", &jar("a", "1"));
         write(&instance::mods_dir(&core.paths, &same.id), "off.jar.disabled", b"x");
+        assert!(find_same(&core.paths, &inv).is_none(), "без ресурспака экземпляр не подходит");
+        write(&instance::game_dir(&core.paths, &same.id), "resourcepacks/MapPack.zip", b"map-resourcepack");
         assert_eq!(find_same(&core.paths, &inv).map(|i| i.id), Some(same.id.clone()));
         let older = Invite { loader_version: Some("0.14".into()), ..inv.clone() };
         assert!(find_same(&core.paths, &older).is_none());
