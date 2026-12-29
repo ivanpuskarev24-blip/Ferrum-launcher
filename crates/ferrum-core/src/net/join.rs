@@ -515,6 +515,7 @@ mod tests {
         write(&host_game, "mods/sub/b.jar", &jar("b", "1"));
         write(&host_game, "mods/jei-new.jar", &jar("jei", "2"));
         write(&host_game, "config/x.cfg", b"speed=1");
+        write(&host_game, "resourcepacks/MapPack.zip", b"map-resourcepack");
 
         // у друга один из модов уже есть в другой сборке под другим именем
         let other = instance(&core, "Своя", None);
@@ -545,10 +546,11 @@ mod tests {
         publish();
         let inv = link.invite().await.unwrap();
         let done = sync(&core, &inst, &inv, &link, false, &p).await.unwrap();
-        assert_eq!(done, Synced { from_disk: 1, from_stores: 0, from_friend: 3 });
+        assert_eq!(done, Synced { from_disk: 1, from_stores: 0, from_friend: 4 });
         assert_eq!(std::fs::read(mods.join("a.jar")).unwrap(), jar("a", "1"));
         assert_eq!(std::fs::read(mods.join("sub/b.jar")).unwrap(), jar("b", "1"));
         assert_eq!(std::fs::read(game.join("config/x.cfg")).unwrap(), b"speed=1");
+        assert_eq!(std::fs::read(game.join("resourcepacks/MapPack.zip")).unwrap(), b"map-resourcepack");
 
         // игрок подправил настройку и добавил свои моды: его настройка и моды остаются, дубль мода отключается
         write(&game, "config/x.cfg", b"speed=9");
