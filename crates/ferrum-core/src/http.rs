@@ -1213,7 +1213,7 @@ mod atomic_replace_tests {
         temp.commit(&dest).await.unwrap();
 
         assert_eq!(tokio::fs::read(&dest).await.unwrap(), b"new-mod");
-        assert_eq!(tokio::fs::read_dir(&dir).await.unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
