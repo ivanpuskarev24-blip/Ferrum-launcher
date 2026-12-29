@@ -208,4 +208,24 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn solid_background_color_survives_config_save_and_reload() {
+        let base = std::env::temp_dir().join(format!(
+            "ferrum-config-background-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let paths = Paths::at(&base);
+        let mut config = Config::default();
+        config.background_color = "#233149".into();
+        config.save(&paths).unwrap();
+
+        let loaded = Config::load(&paths);
+        assert_eq!(loaded.background_color, "#233149");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
