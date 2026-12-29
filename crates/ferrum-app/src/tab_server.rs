@@ -219,6 +219,7 @@ impl App {
         let info = entry.core.info();
         let running_this = self.server_running.as_deref() == Some(entry.id.as_str());
 
+        let mut eula = server::eula_accepted(&dir);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(&entry.name).size(20.0).strong());
@@ -226,7 +227,6 @@ impl App {
                 .color(ui.visuals().weak_text_color()));
             ui.label(info.description);
             ui.add_space(4.0);
-            let mut eula = server::eula_accepted(&dir);
             if ui.checkbox(&mut eula, tr("Принимаю лицензионное соглашение Minecraft (EULA, aka.ms/MinecraftEULA)")).changed() {
                 if let Err(e) = server::write_eula(&dir, eula) {
                     self.status = format!("EULA: {e:#}");
