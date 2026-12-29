@@ -118,7 +118,7 @@ pub async fn search(c: &reqwest::Client, q: &SearchQuery) -> Result<SearchPage> 
     let mut hits: Vec<Hit> = Vec::new();
     let mut page_offset = q.offset;
     let mut total_hits = 0u64;
-    let pages = if q.kind == ProjectKind::World { 5 } else { 1 };
+    let pages = if q.kind == ProjectKind::World { if q.text.trim().is_empty() { 1 } else { 2 } } else { 1 };
     for _ in 0..pages {
         let limit = if q.kind == ProjectKind::World { 100u32 } else { q.limit };
         let resp = c
