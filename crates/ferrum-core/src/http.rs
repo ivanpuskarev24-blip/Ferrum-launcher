@@ -701,8 +701,12 @@ async fn unless_stalled(fut: impl std::future::Future<Output = Result<()>>, atte
             _ = tokio::time::sleep(STALL_WINDOW) => {
                 let now = attempt.done_bytes();
                 let delta = now.saturating_sub(seen);
-                // Всё уже скачано — идёт проверка суммы, не прерываем.
-                if delta < STALL_MIN_BYTES && !(size > 0 && now >= size) {
+                // Все байты уже получены — может идти проверка SHA-1, не прерываем её.
+                if size > 0 && now >= size {
+                    seen = now;
+                    continue;
+                }
+                if delta < STALL_MIN_BYTES {
                     return Err(Stalled.into());
                 }
                 let rate = delta as f64 / STALL_WINDOW.as_secs_f64().max(0.001);
