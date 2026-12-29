@@ -14,9 +14,18 @@ impl App {
     }
 
     fn server_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Серверы"));
-        egui::CollapsingHeader::new(tr("Новый сервер")).default_open(self.servers.is_empty()).show(ui, |ui| self.new_server_form(ui));
-        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tr("Мои серверы")).strong().size(16.0));
+            ui.label(egui::RichText::new(self.servers.len().to_string()).small().color(ui.visuals().weak_text_color()));
+        });
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(tr("Новый сервер"))
+                .default_open(self.servers.is_empty())
+                .show(ui, |ui| self.new_server_form(ui));
+        });
+        ui.add_space(6.0);
+
         let items: Vec<(String, String, String)> = self
             .servers
             .iter()
@@ -25,10 +34,19 @@ impl App {
         egui::ScrollArea::vertical().id_salt("srv_scroll").show(ui, |ui| {
             for (id, name, sub) in items {
                 let sel = self.sel_server.as_deref() == Some(id.as_str());
-                if ui.selectable_label(sel, format!("{name}\n{sub}")).clicked() {
-                    self.sel_server = Some(id);
-                    self.props_for = None;
-                }
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if ui.selectable_label(
+                        sel,
+                        egui::RichText::new(format!("{name}\n{sub}"))
+                            .strong_if(sel)
+                            .color(if sel { theme::accent() } else { ui.visuals().text_color() }),
+                    ).clicked() {
+                        self.sel_server = Some(id.clone());
+                        self.props_for = None;
+                    }
+                });
+                ui.add_space(4.0);
             }
         });
     }
@@ -201,19 +219,24 @@ impl App {
         let info = entry.core.info();
         let running_this = self.server_running.as_deref() == Some(entry.id.as_str());
 
-        ui.horizontal(|ui| {
-            ui.heading(&entry.name);
-            ui.label(format!("{} · Minecraft {}", info.name, entry.mc_version));
-        });
-        ui.weak(info.description);
-
-        let mut eula = server::eula_accepted(&dir);
-        if ui.checkbox(&mut eula, tr("Принимаю лицензионное соглашение Minecraft (EULA, aka.ms/MinecraftEULA)")).changed() {
-            if let Err(e) = server::write_eula(&dir, eula) {
-                self.status = format!("EULA: {e:#}");
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(&entry.name).size(20.0).strong());
+            ui.label(egui::RichText::new(format!("{} · Minecraft {}", info.name, entry.mc_version))
+                .color(ui.visuals().weak_text_color()));
+            ui.label(info.description);
+            ui.add_space(4.0);
+            let mut eula = server::eula_accepted(&dir);
+            if ui.checkbox(&mut eula, tr("Принимаю лицензионное соглашение Minecraft (EULA, aka.ms/MinecraftEULA)")).changed() {
+                if let Err(e) = server::write_eula(&dir, eula) {
+                    self.status = format!("EULA: {e:#}");
+                }
             }
-        }
-        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+        });
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
             let can_start = self.busy == 0 && self.server_running.is_none() && eula;
             if ui.add_enabled(can_start, egui::Button::new(egui::RichText::new(tr("Запустить")).strong().color(theme::accent()))).clicked() {
                 self.start_server();
@@ -247,6 +270,7 @@ impl App {
                 let _ = server::delete(&self.core.paths, &entry.id);
                 self.refresh_lists();
             }
+            });
         });
         if share::server_checks_license(&dir) {
             ui.colored_label(theme::WARN, tr("Включена проверка лицензии (online-mode): с офлайн-ником на сервер не зайти."));
