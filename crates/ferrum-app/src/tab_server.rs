@@ -39,7 +39,7 @@ impl App {
                     if ui.selectable_label(
                         sel,
                         egui::RichText::new(format!("{name}\n{sub}"))
-                            .strong_if(sel)
+                            .strong()
                             .color(if sel { theme::accent() } else { ui.visuals().text_color() }),
                     ).clicked() {
                         self.sel_server = Some(id.clone());
