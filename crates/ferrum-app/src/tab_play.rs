@@ -20,20 +20,33 @@ enum ModAction {
 
 impl App {
     pub fn ui_play(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("instances").exact_size(270.0).show(ui, |ui| self.instance_list(ui));
+        egui::Panel::left("instances").exact_size(252.0).show(ui, |ui| self.instance_list(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("detail_scroll").auto_shrink([false, false]).show(ui, |ui| self.instance_detail(ui));
         });
     }
 
     fn instance_list(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Сборки"));
-        egui::CollapsingHeader::new(tr("Новая сборка")).default_open(self.instances.is_empty()).show(ui, |ui| self.new_instance_form(ui));
-        if ui.add(egui::Button::new(egui::RichText::new(tr("Загрузить свою сборку")).strong().color(theme::accent()))).clicked() {
-            self.custom_open = true;
-        }
-        ui.small(tr("Архив или папка с сборкой — лаунчер сам всё разложит"));
-        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tr("Сборки")).strong().size(16.0));
+            ui.label(egui::RichText::new(self.instances.len().to_string()).small().color(ui.visuals().weak_text_color()));
+        });
+
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(tr("Новая сборка"))
+                .default_open(self.instances.is_empty())
+                .show(ui, |ui| self.new_instance_form(ui));
+            if ui.add_sized(
+                [ui.available_width(), 34.0],
+                egui::Button::new(egui::RichText::new(tr("Загрузить свою сборку")).strong().color(theme::accent())),
+            ).clicked() {
+                self.custom_open = true;
+            }
+            ui.small(tr("Архив или папка с сборкой — лаунчер сам всё разложит"));
+        });
+        ui.add_space(6.0);
+
         let items: Vec<(String, String, String)> = self
             .instances
             .iter()
@@ -42,14 +55,21 @@ impl App {
         egui::ScrollArea::vertical().id_salt("inst_scroll").show(ui, |ui| {
             for (id, name, sub) in items {
                 let sel = self.sel_inst.as_deref() == Some(id.as_str());
-                ui.horizontal(|ui| {
-                    self.draw_avatar(ui, &id, &name, 36.0);
-                    if ui.selectable_label(sel, format!("{name}\n{sub}")).clicked() {
-                        self.sel_inst = Some(id.clone());
-                        self.mods_for = None;
-                        self.confirm_delete = false;
-                    }
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        self.draw_avatar(ui, &id, &name, 38.0);
+                        let text = egui::RichText::new(format!("{name}\n{sub}"))
+                            .strong_if(sel)
+                            .color(if sel { theme::accent() } else { ui.visuals().text_color() });
+                        if ui.selectable_label(sel, text).clicked() {
+                            self.sel_inst = Some(id.clone());
+                            self.mods_for = None;
+                            self.confirm_delete = false;
+                        }
+                    });
                 });
+                ui.add_space(4.0);
             }
         });
     }
@@ -289,24 +309,33 @@ impl App {
     fn instance_detail(&mut self, ui: &mut egui::Ui) {
         let Some(mut inst) = self.selected_instance().cloned() else {
             ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.heading(tr("Создайте первую сборку"));
-                ui.label(tr("Слева: «Новая сборка» — выберите версию и загрузчик."));
+            crate::ui_components::card(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(tr("Пока нет сборок")).size(19.0).strong());
+                    ui.label(tr("Слева создайте сборку или импортируйте готовый архив."));
+                });
             });
             return;
         };
         if self.mods_for.as_deref() != Some(inst.id.as_str()) {
             self.load_mods(&inst.id);
         }
-        ui.horizontal(|ui| {
-            self.draw_avatar(ui, &inst.id, &inst.name, 56.0);
-            ui.vertical(|ui| {
-                ui.heading(&inst.name);
-                ui.label(format!("{} · Minecraft {}", inst.loader.label(), inst.mc_version));
-                ui.small(tr("Картинку для сборки можно перетащить в окно лаунчера"));
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                self.draw_avatar(ui, &inst.id, &inst.name, 60.0);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(&inst.name).size(20.0).strong());
+                    ui.label(egui::RichText::new(format!("{} · Minecraft {}", inst.loader.label(), inst.mc_version))
+                        .color(ui.visuals().weak_text_color()));
+                    ui.small(tr("Картинку для сборки можно перетащить в окно лаунчера"));
+                });
             });
+            ui.add_space(5.0);
         });
-        ui.horizontal_wrapped(|ui| {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
             let can_play = self.busy == 0 && self.game_running.is_none();
             if ui.add_enabled(can_play, egui::Button::new(egui::RichText::new(tr("Играть")).strong().color(theme::accent()))).clicked() {
                 self.launch_selected();
@@ -347,6 +376,7 @@ impl App {
             } else if ui.button(tr("Удалить")).clicked() {
                 self.confirm_delete = true;
             }
+            });
         });
         if let Some(id) = &self.game_running {
             ui.colored_label(theme::OK, tf!("Игра запущена ({})", id));
