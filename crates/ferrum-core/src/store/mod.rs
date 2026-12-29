@@ -816,7 +816,7 @@ mod tests {
 
         let copied = copy_world_resourcepacks(&world, &game, "Adventure Map").unwrap();
         assert_eq!(copied, 3);
-        assert!(game.join("resourcepacks/Adventure-Map-resources.zip").is_file());
+        assert!(game.join("resourcepacks/Adventure Map-resources.zip").is_file());
         assert_eq!(
             std::fs::read(game.join("resourcepacks/custom/pack.mcmeta")).unwrap(),
             b"{\"pack\":{}}"
