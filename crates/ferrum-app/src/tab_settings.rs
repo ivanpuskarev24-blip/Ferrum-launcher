@@ -261,7 +261,6 @@ impl App {
     }
 
     pub fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tr("Настройки лаунчера"));
         self.ui_account(ui);
         self.ui_settings_fields(ui);
         ui.horizontal(|ui| {
