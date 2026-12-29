@@ -22,6 +22,7 @@ mod tab_settings;
 mod tab_store;
 mod tab_updates;
 mod theme;
+mod ui_components;
 
 use std::sync::Arc;
 
