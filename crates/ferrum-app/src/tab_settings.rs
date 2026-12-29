@@ -17,7 +17,9 @@ fn section(ui: &mut egui::Ui, id: &str, title: impl Into<String>, open: bool, bo
 impl App {
     /// Блок «Аккаунт»: вход через Ely.by или офлайн-ник.
     fn ui_account(&mut self, ui: &mut egui::Ui) {
-        ui.strong(tr("Аккаунт"));
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(tr("Аккаунт"));
         if let Some(a) = self.ely.clone() {
             ui.horizontal(|ui| {
                 ui.label(tf!("Вход через Ely.by: {}", a.username));
@@ -72,7 +74,8 @@ impl App {
             }
             ui.small(tr("Без входа используется офлайн-ник ниже. Аккаунты TLauncher не поддерживаются: у него нет открытого входа для сторонних лаунчеров."));
         }
-        ui.separator();
+        });
+        ui.add_space(6.0);
     }
 
     fn ui_settings_fields(&mut self, ui: &mut egui::Ui) {
