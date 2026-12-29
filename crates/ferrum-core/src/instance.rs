@@ -231,7 +231,13 @@ mod tests {
         assert_eq!(b.id, "instance-2");
         assert_eq!(list(&paths).len(), 2);
         assert!(mods_dir(&paths, &a.id).exists());
-        assert!(!mods_dir(&paths, &b.id).exists());
+        assert!(mods_dir(&paths, &b.id).exists());
+
+        // Отдельно проверяем чистое создание Vanilla: папки mods не должно быть.
+        let vanilla_paths = Paths::at(&root.join("vanilla-only"));
+        let vanilla = create(&vanilla_paths, "Vanilla", "1.21.1", Loader::Vanilla, None, "1.21.1").unwrap();
+        assert!(!mods_dir(&vanilla_paths, &vanilla.id).exists());
+
         delete(&paths, &a.id).unwrap();
         assert_eq!(list(&paths).len(), 1);
         assert!(create(&paths, "  ", "1", Loader::Vanilla, None, "1").is_err());
