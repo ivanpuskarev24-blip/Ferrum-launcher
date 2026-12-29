@@ -76,25 +76,28 @@ impl App {
         let idle = self.busy == 0;
         let mods_scope = scope.starts_with("m:");
         let (mut create, mut open, mut restore, mut delete) = (false, false, None::<BackupInfo>, None::<BackupInfo>);
-        ui.horizontal_wrapped(|ui| {
-            let (btn, hint) = if mods_scope {
-                (tr("Сохранить снимок модов"), tr("Папка модов упаковывается в zip. Снимок делается и сам перед каждым обновлением модов — если после него игра не запускается, восстановите его."))
-            } else {
-                (tr("Создать копию миров"), tr("Миры упаковываются в zip; хранится столько копий, сколько указано в настройках"))
-            };
-            if ui.add_enabled(idle && has_worlds, egui::Button::new(btn)).on_hover_text(hint).clicked() {
-                create = true;
-            }
-            if ui.button(tr("Папка копий")).clicked() {
-                open = true;
-            }
-            if !has_worlds {
-                ui.weak(if mods_scope { tr("Модов пока нет") } else { tr("Миров пока нет") });
-            } else if mods_scope {
-                ui.weak(tf!("Снимков: {}", list.len()));
-            } else {
-                ui.weak(tf!("Копий: {}", list.len()));
-            }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let (btn, hint) = if mods_scope {
+                    (tr("Сохранить снимок модов"), tr("Папка модов упаковывается в zip. Снимок делается и сам перед каждым обновлением модов — если после него игра не запускается, восстановите его."))
+                } else {
+                    (tr("Создать копию миров"), tr("Миры упаковываются в zip; хранится столько копий, сколько указано в настройках"))
+                };
+                if ui.add_enabled(idle && has_worlds, egui::Button::new(btn)).on_hover_text(hint).clicked() {
+                    create = true;
+                }
+                if ui.button(tr("Папка копий")).clicked() {
+                    open = true;
+                }
+                if !has_worlds {
+                    ui.weak(if mods_scope { tr("Модов пока нет") } else { tr("Миров пока нет") });
+                } else if mods_scope {
+                    ui.weak(tf!("Снимков: {}", list.len()));
+                } else {
+                    ui.weak(tf!("Копий: {}", list.len()));
+                }
+            });
         });
         for b in &list {
             ui.horizontal_wrapped(|ui| {
