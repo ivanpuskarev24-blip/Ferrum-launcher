@@ -766,7 +766,7 @@ pub async fn download_job(c: &reqwest::Client, job: &DownloadJob, progress: Opti
     for round in 0..rounds {
         let order = by_health(&list);
         let mut trouble = false;
-        for (i, url) in order.iter().enumerate() {
+        for url in &order {
             let attempt = crate::progress::Progress::child(progress);
             let fut = try_download(c, url, &job.dest, job.sha1.as_deref(), Some(&attempt), job.curseforge_key.as_deref());
             // Если есть альтернативные источники, ни один из них не должен бесконечно
