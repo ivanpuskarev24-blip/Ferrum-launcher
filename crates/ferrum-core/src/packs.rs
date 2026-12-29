@@ -824,13 +824,50 @@ pub async fn publish_instance(core: &Core, inst: &Instance, existing_id: Option<
     let patched = req(c, reqwest::Method::PATCH, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token)
         .json(&serde_json::json!({"name": name, "body": body, "draft": false}))
         .send()
-        .await?;
-    if let Err(error) = check(patched).await {
-        // Старый body всё ещё указывает на старые активы; убираем только новые, если публикация не переключилась.
-        for (_, aid) in &uploaded {
-            let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+        .await;
+    let patch_result = match patched {
+        Ok(response) => check(response).await.map(|_| ()),
+        Err(error) => Err(anyhow!("{error:#}")),
+    };
+    if let Err(error) = patch_result {
+        // Ответ PATCH мог потеряться уже после успешного переключения на GitHub.
+        // Сначала перечитываем релиз и только затем решаем, можно ли удалять новые части.
+        let verify = req(c, reqwest::Method::GET, &format!("https://api.github.com/repos/{repo}/releases/{rid}"), token)
+            .send()
+            .await
+            .and_then(|response| {
+                // Возвращаем ответ в async-цепочку; тело проверяется ниже.
+                Ok(response)
+            });
+        let current = match verify {
+            Ok(response) => check(response).await.ok(),
+            Err(_) => None,
+        };
+
+        match current {
+            Some(current)
+                if current["draft"].as_bool() == Some(false)
+                    && current["body"].as_str() == Some(body.as_str()) =>
+            {
+                // PATCH применился, но ответ от GitHub потерялся. Публикация активна.
+            }
+            Some(current)
+                if current["body"].as_str() == Some(rel["body"].as_str().unwrap_or_default())
+                    && current["draft"].as_bool() == rel["draft"].as_bool() =>
+            {
+                // GitHub подтверждает, что старая публикация (или черновик первого релиза)
+                // осталась нетронутой. Только теперь безопасно удаляем загруженное поколение.
+                for (_, aid) in &uploaded {
+                    let _ = req(c, reqwest::Method::DELETE, &format!("https://api.github.com/repos/{repo}/releases/assets/{aid}"), token).send().await;
+                }
+                return Err(error.context(tr("не удалось переключить публикацию; предыдущая версия сохранена")));
+            }
+            _ => {
+                // Текущее состояние не удалось доказать. Оставляем новые части, чтобы не
+                // удалить файлы, на которые релиз мог уже переключиться.
+                return Err(error.context(tr("не удалось подтвердить состояние публикации; новые части сохранены для защиты данных")));
+            }
         }
-        return Err(error.context(tr("не удалось переключить публикацию; предыдущая версия оставлена без изменений")));
     }
 
     // Теперь метаданные уже указывают на новое поколение — старые части больше не нужны.
