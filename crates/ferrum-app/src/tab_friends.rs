@@ -65,10 +65,10 @@ impl App {
                 }
             });
             if let Some(p) = &self.presence {
-                ui.add(egui::TextEdit::singleline(&mut p.my_code.as_str())
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(ui.available_width())
-                    .interactive(false));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&p.my_code).monospace().size(11.5))
+                        .wrap(),
+                );
             }
             ui.separator();
             let mut share_worlds = self.core.config.share_worlds;
