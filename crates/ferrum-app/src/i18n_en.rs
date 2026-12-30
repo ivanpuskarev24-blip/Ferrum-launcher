@@ -593,6 +593,8 @@ pub const EN_DICT: &[(&str, &str)] = &[
     ("Изменено", "Changed"),
     ("Загрузка файлов", "File downloads"),
     ("Контроль падения скорости теперь применяется к модам, библиотекам Minecraft, файлам серверов и авторским сборкам. Если есть запасной адрес, лаунчер переключается на него.", "Speed-drop monitoring now covers mods, Minecraft libraries, server files and custom modpacks. When an alternate source is available, the launcher switches to it."),
+    ("Проверка уже установленных загрузчиков", "Checking installed loaders"),
+    ("Если профиль Forge или NeoForge уже создан, лаунчер не запускает установщик повторно только из-за отсутствующей библиотеки. Недостающие или повреждённые JAR-файлы загрузчиков восстанавливаются при обычной подготовке игры.", "When a Forge or NeoForge profile already exists, the launcher no longer reruns the installer just because a library is missing. Missing or damaged loader JAR files are repaired during normal game preparation."),
     ("Обновление модов и сборок", "Mod and modpack updates"),
     ("Сначала загружается и подготавливается новая версия. Старые файлы остаются на месте, пока обновление не завершится успешно.", "The new version is downloaded and prepared first. Existing files stay in place until the update completes successfully."),
     ("Публикация авторских сборок", "Publishing custom modpacks"),
