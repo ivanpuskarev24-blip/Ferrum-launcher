@@ -160,12 +160,21 @@ pub(crate) fn installer_url(loader: Loader, mc: &str, lv: &str) -> (String, Stri
     }
 }
 
-/// Ищет уже установленную версию загрузчика среди `versions/`.
-/// Одного наличия JSON недостаточно: профиль должен содержать библиотеку именно этой версии.
+/// Проверяет точное Maven-имя загрузчика в профиле. Допускает classifier (например, `:client`),
+/// но не принимает соседние версии с совпадающим текстовым префиксом.
+fn has_exact_loader_coordinate(name: &str, prefix: &str) -> bool {
+    let coordinate = name.split('@').next().unwrap_or(name);
+    coordinate
+        .strip_prefix(prefix)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(':'))
+}
+
+/// Ищет установленный профиль загрузчика среди `versions/`.
+/// Наличие профиля и наличие JAR-библиотеки — разные этапы: если JAR отсутствует или повреждён,
+/// его докачает mojang::install::prepare. Повторно запускать установщик Forge из-за кэша нельзя.
 pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Option<String> {
     // NeoForge 1.20.1 used the artifact name "forge" and some installer
     // releases did not include "neoforge" in the generated profile id.
-    // The exact Maven library coordinate below is the reliable discriminator.
     let library_prefix = match loader {
         Loader::Forge => format!("net.minecraftforge:forge:{mc}-{lv}"),
         Loader::NeoForge if is_neoforge_legacy_line(mc) => format!("net.neoforged:forge:{mc}-{lv}"),
@@ -182,15 +191,10 @@ pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Optio
             let parent_matches = j.inherits_from.as_deref().is_some_and(|parent| {
                 parent == mc || (loader == Loader::NeoForge && parent.starts_with(&format!("{mc}.")))
             });
-            let loader_library = j.libraries.iter().find(|lib| lib.name.starts_with(&library_prefix));
-            let loader_jar_valid = loader_library
-                .and_then(|lib| maven_path(&lib.name))
-                .map(|relative| {
-                    let path = paths.libraries_dir().join(relative);
-                    path.is_file() && is_valid_jar(&path)
-                })
-                .unwrap_or(false);
-            if j.id == name && parent_matches && loader_jar_valid {
+            let has_loader_library = j.libraries
+                .iter()
+                .any(|lib| has_exact_loader_coordinate(&lib.name, &library_prefix));
+            if j.id == name && parent_matches && has_loader_library {
                 return Some(name);
             }
         }
@@ -652,6 +656,31 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a/a.jar", "b/b.jar", "stale/stale.jar"]);
         assert_eq!(jobs[0].size, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_forge_profile_is_found_before_its_library_cache_is_complete() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-forge-profile-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::at(dir.join("data"));
+        let id = "1.20.1-forge-47.4.0";
+        let version_dir = paths.versions_dir().join(id);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(format!("{id}.json")),
+            r#"{"id":"1.20.1-forge-47.4.0","inheritsFrom":"1.20.1","mainClass":"cpw.mods.modlauncher.Launcher","libraries":[{"name":"net.minecraftforge:forge:1.20.1-47.4.0"}]}"#,
+        ).unwrap();
+
+        // Installer-created profile is enough to identify the installed loader.
+        // The missing library must be repaired by the normal dependency resolver,
+        // not by running the Forge installer a second time.
+        assert!(!paths.libraries_dir().join(maven_path("net.minecraftforge:forge:1.20.1-47.4.0").unwrap()).exists());
+        assert_eq!(
+            find_existing(&paths, Loader::Forge, "1.20.1", "47.4.0").as_deref(),
+            Some(id)
+        );
+        assert!(!has_exact_loader_coordinate("net.minecraftforge:forge:1.20.1-47.4.01", "net.minecraftforge:forge:1.20.1-47.4.0"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
