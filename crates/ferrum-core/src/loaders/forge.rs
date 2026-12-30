@@ -648,7 +648,8 @@ mod tests {
             z.finish().unwrap();
         }
         let jobs = installer_libraries(&installer, &dir.join("libs"));
-        let names: Vec<_> = jobs.iter().map(|j| j.dest.strip_prefix(dir.join("libs")).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        let mut names: Vec<_> = jobs.iter().map(|j| j.dest.strip_prefix(dir.join("libs")).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        names.sort();
         assert_eq!(names, ["a/a.jar", "b/b.jar", "stale/stale.jar"]);
         assert_eq!(jobs[0].size, 3);
         let _ = std::fs::remove_dir_all(&dir);
@@ -746,6 +747,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let installer = dir.join("forge-installer.jar");
+        let embedded_jar = dir.join("embedded-universal.jar");
+        write_test_jar(&embedded_jar);
+        let embedded_jar_bytes = std::fs::read(&embedded_jar).unwrap();
         {
             let f = std::fs::File::create(&installer).unwrap();
             let mut z = zip::ZipWriter::new(f);
@@ -754,7 +758,7 @@ mod tests {
             z.write_all(br#"{"install":{"path":"net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10","filePath":"forge-1.7.10-10.13.4.1614-1.7.10-universal.jar","minecraft":"1.7.10"},
                 "versionInfo":{"id":"1.7.10-Forge10.13.4.1614-1.7.10","mainClass":"net.minecraft.launchwrapper.Launch","libraries":[{"name":"net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10"}]}}"#).unwrap();
             z.start_file("forge-1.7.10-10.13.4.1614-1.7.10-universal.jar", opts).unwrap();
-            z.write_all(b"fake-jar").unwrap();
+            z.write_all(&embedded_jar_bytes).unwrap();
             z.finish().unwrap();
         }
         let paths = Paths::at(dir.join("data"));
