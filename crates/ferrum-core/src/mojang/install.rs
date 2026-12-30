@@ -215,6 +215,37 @@ fn extract_natives(jars: &[(PathBuf, Vec<String>)], dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Проверяет кэш-зависимость перед запуском. Размер ловит обрезанные загрузки,
+/// а JAR загрузчиков дополнительно проверяется как архив и по SHA-1, если он указан.
+fn cached_dependency_valid(path: &Path, size: u64, sha1: Option<&str>, loader_artifact: bool) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    if !meta.is_file() || (size > 0 && meta.len() != size) {
+        return false;
+    }
+    if loader_artifact && !crate::loaders::forge::is_valid_jar(path) {
+        return false;
+    }
+    if loader_artifact {
+        if let Some(expected) = sha1 {
+            return http::file_sha1(path).is_ok_and(|got| got.eq_ignore_ascii_case(expected));
+        }
+    }
+    true
+}
+
+fn is_loader_artifact(name: &str) -> bool {
+    let coordinate = name.split('@').next().unwrap_or(name);
+    [
+        "net.minecraftforge:forge:",
+        "net.neoforged:forge:",
+        "net.neoforged:neoforge:",
+        "net.fabricmc:fabric-loader:",
+        "org.quiltmc:quilt-loader:",
+    ]
+    .iter()
+    .any(|prefix| coordinate.starts_with(prefix))
+}
+
 /// Скачивает всё необходимое для версии (клиент, библиотеки, natives, ассеты, лог-конфиг).
 /// Работает и офлайн, если всё уже на диске.
 pub async fn prepare(
@@ -242,7 +273,12 @@ pub async fn prepare(
             let dest = paths.libraries_dir().join(&f.rel);
             if seen.insert(dest.clone()) {
                 classpath.push(dest.clone());
-                if !dest.exists() {
+                let loader_artifact = is_loader_artifact(&lib.name);
+                if !cached_dependency_valid(&dest, f.size, f.sha1.as_deref(), loader_artifact) {
+                    if dest.exists() {
+                        std::fs::remove_file(&dest)
+                            .with_context(|| crate::tf!("не удалось удалить повреждённую библиотеку {}", dest.display()))?;
+                    }
                     jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size, curseforge_key: None });
                 }
             }
@@ -251,7 +287,11 @@ pub async fn prepare(
             let dest = paths.libraries_dir().join(&f.rel);
             let exclude = lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default();
             natives.push((dest.clone(), exclude));
-            if !dest.exists() && seen.insert(dest.clone()) {
+            if !cached_dependency_valid(&dest, f.size, f.sha1.as_deref(), false) && seen.insert(dest.clone()) {
+                if dest.exists() {
+                    std::fs::remove_file(&dest)
+                        .with_context(|| crate::tf!("не удалось удалить повреждённую native-библиотеку {}", dest.display()))?;
+                }
                 jobs.push(DownloadJob { urls: f.urls, dest, sha1: f.sha1, size: f.size, curseforge_key: None });
             }
         }
@@ -397,6 +437,37 @@ pub async fn ensure_vanilla_jar(
 #[cfg(test)]
 mod legacy_natives_tests {
     use super::*;
+
+    #[test]
+    fn cached_loader_library_requires_valid_archive_and_checksum() {
+        let dir = std::env::temp_dir().join(format!("ferrum-loader-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("loader.jar");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+        archive.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        archive.write_all(b"Manifest-Version: 1.0\n").unwrap();
+        archive.finish().unwrap();
+        let size = std::fs::metadata(&jar).unwrap().len();
+        let sha1 = http::file_sha1(&jar).unwrap();
+        assert!(cached_dependency_valid(&jar, size, Some(&sha1), true));
+        assert!(!cached_dependency_valid(&jar, size + 1, Some(&sha1), true));
+        assert!(!cached_dependency_valid(&jar, size, Some(&"0".repeat(40)), true));
+
+        std::fs::write(&jar, b"not a jar").unwrap();
+        assert!(!cached_dependency_valid(&jar, 0, None, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loader_artifact_detection_covers_all_supported_loaders() {
+        assert!(is_loader_artifact("net.minecraftforge:forge:1.20.1-47.4.0"));
+        assert!(is_loader_artifact("net.neoforged:forge:1.20.1-47.1.106"));
+        assert!(is_loader_artifact("net.neoforged:neoforge:21.1.172"));
+        assert!(is_loader_artifact("net.fabricmc:fabric-loader:0.16.0"));
+        assert!(is_loader_artifact("org.quiltmc:quilt-loader:0.26.0"));
+        assert!(!is_loader_artifact("com.mojang:logging:1.5.0"));
+    }
 
     #[test]
     fn old_format_native_without_downloads_is_found() {
