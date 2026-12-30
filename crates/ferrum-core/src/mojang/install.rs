@@ -437,6 +437,7 @@ pub async fn ensure_vanilla_jar(
 #[cfg(test)]
 mod legacy_natives_tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn cached_loader_library_requires_valid_archive_and_checksum() {
@@ -450,9 +451,9 @@ mod legacy_natives_tests {
         archive.finish().unwrap();
         let size = std::fs::metadata(&jar).unwrap().len();
         let sha1 = http::file_sha1(&jar).unwrap();
-        assert!(cached_dependency_valid(&jar, size, Some(&sha1), true));
+        assert!(cached_dependency_valid(&jar, size, Some(sha1.as_str()), true));
         assert!(!cached_dependency_valid(&jar, size + 1, Some(&sha1), true));
-        assert!(!cached_dependency_valid(&jar, size, Some(&"0".repeat(40)), true));
+        assert!(!cached_dependency_valid(&jar, size, Some("0000000000000000000000000000000000000000"), true));
 
         std::fs::write(&jar, b"not a jar").unwrap();
         assert!(!cached_dependency_valid(&jar, 0, None, true));
