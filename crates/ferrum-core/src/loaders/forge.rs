@@ -169,6 +169,26 @@ fn has_exact_loader_coordinate(name: &str, prefix: &str) -> bool {
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(':'))
 }
 
+/// Совпадает ли версия загрузчика в `arguments.game` профиля (`--fml.*`).
+fn has_fml_version(paths: &Paths, id: &str, loader: Loader, mc: &str, lv: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(version_json_path(paths, id)) else { return false };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return false };
+    let Some(args) = json["arguments"]["game"].as_array() else { return false };
+    let value = |key: &str| args.windows(2).find(|w| w[0].as_str() == Some(key)).and_then(|w| w[1].as_str());
+    let group = value("--fml.forgeGroup");
+    // Ранние NeoForge 47.1.x не пишут forgeGroup — отличаем их по библиотекам net.neoforged.
+    let neo = group == Some("net.neoforged")
+        || json["libraries"].as_array().is_some_and(|libs| {
+            libs.iter().any(|l| l["name"].as_str().is_some_and(|n| n.starts_with("net.neoforged")))
+        });
+    match loader {
+        Loader::Forge => !neo && value("--fml.forgeVersion") == Some(lv),
+        Loader::NeoForge if is_neoforge_legacy_line(mc) => neo && value("--fml.forgeVersion") == Some(lv),
+        Loader::NeoForge => value("--fml.neoForgeVersion") == Some(lv),
+        _ => false,
+    }
+}
+
 /// Ищет установленный профиль загрузчика среди `versions/`.
 /// Наличие профиля и наличие JAR-библиотеки — разные этапы: если JAR отсутствует или повреждён,
 /// его докачает mojang::install::prepare. Повторно запускать установщик Forge из-за кэша нельзя.
@@ -193,8 +213,15 @@ pub fn find_existing(paths: &Paths, loader: Loader, mc: &str, lv: &str) -> Optio
             });
             let has_loader_library = j.libraries
                 .iter()
-                .any(|lib| has_exact_loader_coordinate(&lib.name, &library_prefix));
-            if j.id == name && parent_matches && has_loader_library {
+                .any(|lib| {
+                    has_exact_loader_coordinate(&lib.name, &library_prefix)
+                        // Forge 1.6 и старше публиковался как net.minecraftforge:minecraftforge
+                        || (loader == Loader::Forge
+                            && has_exact_loader_coordinate(&lib.name, &format!("net.minecraftforge:minecraftforge:{lv}")))
+                });
+            // Многие современные профили не содержат библиотеку forge/neoforge в libraries:
+            // версия загрузчика передаётся игре аргументами FML.
+            if j.id == name && parent_matches && (has_loader_library || has_fml_version(paths, &name, loader, mc, lv)) {
                 return Some(name);
             }
         }
@@ -726,6 +753,41 @@ mod tests {
             find_existing(&paths, Loader::NeoForge, "1.20.1", "47.1.106").as_deref(),
             Some(id)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profiles_without_loader_library_are_found_by_fml_arguments() {
+        let dir = std::env::temp_dir().join(format!("ferrum-test-fml-args-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::at(dir.join("data"));
+        let add = |id: &str, mc: &str, args: &str| {
+            let d = paths.versions_dir().join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            let json = format!(r#"{{"id":"{id}","inheritsFrom":"{mc}","arguments":{{"game":[{args}]}},"libraries":[]}}"#);
+            std::fs::write(d.join(format!("{id}.json")), json).unwrap();
+        };
+        add("1.20.1-forge-47.2.0", "1.20.1", r#""--fml.forgeVersion","47.2.0","--fml.forgeGroup","net.minecraftforge""#);
+        add("neoforge-21.1.172", "1.21.1", r#""--fml.neoForgeVersion","21.1.172""#);
+        add("1.20.1-forge-47.1.106", "1.20.1", r#""--fml.forgeVersion","47.1.106","--fml.forgeGroup","net.neoforged""#);
+
+        let find = |l, mc, lv| find_existing(&paths, l, mc, lv);
+        // Ранний NeoForge без forgeGroup и Forge 1.6 с артефактом minecraftforge
+        let raw = |id: &str, json: &str| {
+            let d = paths.versions_dir().join(id);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(format!("{id}.json")), json).unwrap();
+        };
+        raw("1.20.1-forge-47.1.25", r#"{"id":"1.20.1-forge-47.1.25","inheritsFrom":"1.20.1","arguments":{"game":["--fml.forgeVersion","47.1.25"]},"libraries":[{"name":"net.neoforged.fancymodloader:loader:47.1.40"}]}"#);
+        raw("1.6.2-Forge9.10.1.854", r#"{"id":"1.6.2-Forge9.10.1.854","inheritsFrom":"1.6.2","libraries":[{"name":"net.minecraftforge:minecraftforge:9.10.1.854"}]}"#);
+        assert_eq!(find(Loader::NeoForge, "1.20.1", "47.1.25").as_deref(), Some("1.20.1-forge-47.1.25"));
+        assert_eq!(find(Loader::Forge, "1.20.1", "47.1.25"), None);
+        assert_eq!(find(Loader::Forge, "1.6.2", "9.10.1.854").as_deref(), Some("1.6.2-Forge9.10.1.854"));
+        assert_eq!(find(Loader::Forge, "1.20.1", "47.2.0").as_deref(), Some("1.20.1-forge-47.2.0"));
+        assert_eq!(find(Loader::NeoForge, "1.21.1", "21.1.172").as_deref(), Some("neoforge-21.1.172"));
+        assert_eq!(find(Loader::NeoForge, "1.20.1", "47.1.106").as_deref(), Some("1.20.1-forge-47.1.106"));
+        assert_eq!(find(Loader::Forge, "1.20.1", "47.1.106"), None);
+        assert_eq!(find(Loader::Forge, "1.20.1", "47.2.1"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
