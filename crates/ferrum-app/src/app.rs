@@ -1675,7 +1675,6 @@ impl App {
             ui.label(egui::RichText::new("F").size(30.0).strong().color(crate::theme::accent()));
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new("FERRUM").size(17.0).strong());
-                ui.small(tr("Игровой лаунчер"));
             });
         });
         ui.small(egui::RichText::new(format!("v{}", updater::current_version())).color(ui.visuals().weak_text_color()));
@@ -1708,8 +1707,6 @@ impl App {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.separator();
-            ui.small(tr("Ferrum Launcher"));
-            ui.small(tr("Только для вашей команды"));
         });
     }
 
