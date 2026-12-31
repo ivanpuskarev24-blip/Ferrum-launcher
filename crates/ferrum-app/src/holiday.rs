@@ -1,22 +1,29 @@
 //! Новогоднее оформление: снег на всех вкладках и раздел с ёлкой и салютами.
-//! Работает до конца 10 января 2027 года (по Москве), потом отключается само.
+//! Включается каждый год с 20 декабря по 10 января включительно (по Москве).
 
 use std::f32::consts::TAU;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Shape, Stroke};
 
-use crate::i18n::tr;
+use ferrum_core::tf;
 
-/// 11 января 2027, 00:00 МСК.
-const ENDS_AT: u64 = 1_799_614_800;
+/// Какой Новый год празднуем в этот момент; `None` — не праздники.
+fn holiday_year(unix_secs: u64) -> Option<i64> {
+    let (year, month, day) = ferrum_core::stats::civil((unix_secs as i64 + 3 * 3600).div_euclid(86_400));
+    match (month, day) {
+        (12, 20..) => Some(year + 1),
+        (1, ..=10) => Some(year),
+        _ => None,
+    }
+}
 
-fn active_at(unix_secs: u64) -> bool {
-    unix_secs < ENDS_AT
+fn current_year() -> Option<i64> {
+    holiday_year(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
 }
 
 pub fn active() -> bool {
-    active_at(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    current_year().is_some()
 }
 
 /// Постоянное «случайное» число 0..1 для частицы: состояние хранить не нужно.
@@ -179,7 +186,7 @@ fn title_fireworks(painter: &egui::Painter, rect: Rect, time: f64) {
 fn title(painter: &egui::Painter, rect: Rect, time: f64) {
     let gold = Color32::from_rgb(255, 224, 130);
     let size = (rect.width() * 0.032).clamp(16.0, 30.0);
-    let text = painter.layout(tr("Ёлка и салюты в честь 2027 года").to_string(), egui::FontId::proportional(size), gold, rect.width() * 0.56);
+    let text = painter.layout(tf!("Ёлка и салюты в честь {} года", current_year().unwrap_or_default()), egui::FontId::proportional(size), gold, rect.width() * 0.56);
     let plate = Rect::from_center_size(rect.center(), text.size() + vec2(36.0, 24.0));
     let pulse = 0.6 + 0.4 * ((time * 2.0).sin() as f32);
     painter.rect_filled(plate.expand(8.0), 20.0, gold.gamma_multiply(0.07 * pulse));
@@ -283,9 +290,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn works_through_january_10_only() {
-        assert!(active_at(1_798_761_600)); // 1 января 2027
-        assert!(active_at(ENDS_AT - 1));
-        assert!(!active_at(ENDS_AT));
+    fn every_year_from_december_20_to_january_10() {
+        // границы по московскому времени
+        assert_eq!(holiday_year(1_798_761_600), Some(2027)); // 1 января 2027
+        assert_eq!(holiday_year(1_799_614_799), Some(2027)); // 10 января, 23:59:59
+        assert_eq!(holiday_year(1_799_614_800), None); // 11 января
+        assert_eq!(holiday_year(1_829_249_999), None); // 19 декабря 2027
+        assert_eq!(holiday_year(1_829_250_000), Some(2028)); // 20 декабря 2027
+        assert_eq!(holiday_year(1_830_297_600), Some(2028)); // 1 января 2028
     }
 }

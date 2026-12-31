@@ -44,7 +44,7 @@ pub const EN_DICT: &[(&str, &str)] = &[
     ("вс", "Sun"),
     ("ПРАЗДНИК", "HOLIDAY"),
     ("С Новым годом!", "Happy New Year!"),
-    ("Ёлка и салюты в честь 2027 года", "A tree and fireworks to celebrate 2027"),
+    ("Ёлка и салюты в честь {} года", "A tree and fireworks to celebrate {}"),
     ("Новый год", "New Year"),
     ("Сеть и скорость загрузки", "Network and download speed"),
     ("Прокси:", "Proxy:"),
