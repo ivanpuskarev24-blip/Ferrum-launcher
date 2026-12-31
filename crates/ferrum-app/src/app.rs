@@ -1721,8 +1721,10 @@ impl App {
             }
         }
 
-        if crate::recap::available() && ui.button(tr("Итоги 2027 года")).clicked() {
-            crate::recap::open(ui.ctx(), &self.core.paths);
+        if let Some(year) = crate::recap::year() {
+            if ui.button(tf!("Итоги {} года", year)).clicked() {
+                crate::recap::open(ui.ctx(), &self.core.paths, year);
+            }
         }
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {

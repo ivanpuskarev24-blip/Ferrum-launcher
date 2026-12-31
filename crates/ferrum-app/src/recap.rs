@@ -1,5 +1,5 @@
 //! «Итоги года»: анимированный ролик внутри лаунчера по статистике сессий.
-//! Открывается сам с 20 декабря 2027 года, доступен из меню до конца января 2028.
+//! Каждый год открывается сам с 20 декабря и доступен из меню до конца января.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,9 +11,8 @@ use ferrum_core::tf;
 
 use crate::i18n::tr;
 
-const YEAR: i64 = 2027;
-const OPENS: u64 = 1_829_250_000; // 20.12.2027 МСК
-const CLOSES: u64 = 1_832_965_200; // 01.02.2028 МСК
+/// Первый год, за который собирается статистика.
+const FIRST_YEAR: i64 = 2027;
 const SLIDES: usize = 8;
 const SLIDE_SECS: f64 = 7.0;
 
@@ -30,6 +29,7 @@ const PALETTE: [Color32; 6] = [
 #[derive(Clone)]
 struct State {
     data: Arc<Summary>,
+    year: i64,
     time: f64,
     paused: bool,
 }
@@ -38,9 +38,20 @@ fn key() -> egui::Id {
     egui::Id::unique("year_recap")
 }
 
-pub fn available() -> bool {
+/// За какой год сейчас можно смотреть итоги: с 20 декабря по 31 января.
+fn recap_year(unix_secs: u64) -> Option<i64> {
+    let (year, month, day) = stats::civil((unix_secs as i64 + 3 * 3600).div_euclid(86_400));
+    let recap = match (month, day) {
+        (12, 20..) => year,
+        (1, _) => year - 1,
+        _ => return None,
+    };
+    (recap >= FIRST_YEAR).then_some(recap)
+}
+
+pub fn year() -> Option<i64> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    (OPENS..CLOSES).contains(&now) || preview()
+    recap_year(now).or_else(|| preview().then_some(FIRST_YEAR))
 }
 
 /// Просмотр заранее в отладочной сборке: `FERRUM_RECAP_PREVIEW=1`.
@@ -48,18 +59,18 @@ fn preview() -> bool {
     cfg!(debug_assertions) && std::env::var_os("FERRUM_RECAP_PREVIEW").is_some()
 }
 
-pub fn open(ctx: &egui::Context, paths: &Paths) {
-    let data = Arc::new(stats::summarize(&stats::load(paths), YEAR));
-    ctx.data_mut(|d| d.insert_temp(key(), State { data, time: 0.0, paused: false }));
+pub fn open(ctx: &egui::Context, paths: &Paths, year: i64) {
+    let data = Arc::new(stats::summarize(&stats::load(paths), year));
+    ctx.data_mut(|d| d.insert_temp(key(), State { data, year, time: 0.0, paused: false }));
 }
 
 /// Рисует ролик, если он открыт; один раз открывает его сам, когда пришло время.
 pub fn show(ctx: &egui::Context, paths: &Paths, game_running: bool) {
-    let seen = paths.root.join(".stats").join(format!("recap-{YEAR}-seen"));
-    if available() && !game_running && !seen.exists() {
+    if let Some(year) = year().filter(|_| !game_running) {
+        let seen = paths.root.join(".stats").join(format!("recap-{year}-seen"));
         // открываем, только если за год есть что показать
-        if stats::summarize(&stats::load(paths), YEAR).sessions > 0 && std::fs::write(&seen, b"").is_ok() {
-            open(ctx, paths);
+        if !seen.exists() && stats::summarize(&stats::load(paths), year).sessions > 0 && std::fs::write(&seen, b"").is_ok() {
+            open(ctx, paths, year);
         }
     }
     let Some(mut state) = ctx.data(|d| d.get_temp::<State>(key())) else { return };
@@ -79,7 +90,7 @@ pub fn show(ctx: &egui::Context, paths: &Paths, game_running: bool) {
         painter.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         let index = (state.time / SLIDE_SECS) as usize;
         let local = (state.time % SLIDE_SECS) as f32;
-        slide(&painter, screen.shrink2(vec2(60.0, 80.0)), &state.data, index, local);
+        slide(&painter, screen.shrink2(vec2(60.0, 80.0)), &state.data, state.year, index, local);
 
         // полоски прогресса сверху
         let w = (screen.width() - 80.0) / SLIDES as f32;
@@ -116,6 +127,20 @@ pub fn show(ctx: &egui::Context, paths: &Paths, game_running: bool) {
             d.insert_temp(key(), state);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recap_returns_every_year() {
+        assert_eq!(recap_year(1_798_761_600), None); // январь 2027: статистики за 2026 нет
+        assert_eq!(recap_year(1_829_250_000), Some(2027)); // 20 декабря 2027
+        assert_eq!(recap_year(1_832_965_199), Some(2027)); // 31 января 2028
+        assert_eq!(recap_year(1_832_965_200), None);
+        assert_eq!(recap_year(1_860_872_400), Some(2028)); // 20 декабря 2028
+    }
 }
 
 fn hours(secs: u64) -> String {
@@ -177,7 +202,7 @@ fn donut(p: &egui::Painter, rect: Rect, items: &[(String, u64)], grow: f32, a: f
     }
 }
 
-fn slide(p: &egui::Painter, rect: Rect, s: &Summary, index: usize, t: f32) {
+fn slide(p: &egui::Painter, rect: Rect, s: &Summary, year: i64, index: usize, t: f32) {
     // плавное появление и уход
     let a = (t / 0.5).min((SLIDE_SECS as f32 - t) / 0.5).clamp(0.0, 1.0);
     let a = if index == SLIDES - 1 { (t / 0.5).min(1.0) } else { a };
@@ -195,7 +220,7 @@ fn slide(p: &egui::Painter, rect: Rect, s: &Summary, index: usize, t: f32) {
     }
     match index {
         0 => {
-            text(p, c - vec2(0.0, 30.0), tf!("Ваш {} год в Ferrum", YEAR), big, gold);
+            text(p, c - vec2(0.0, 30.0), tf!("Ваш {} год в Ferrum", year), big, gold);
             text(p, c + vec2(0.0, 40.0), tr("Вспомним, как это было"), 22.0, white);
         }
         1 => {
