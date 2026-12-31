@@ -109,6 +109,7 @@ impl GameRun {
                 }
                 let mut tick = tokio::time::interval(Duration::from_secs(2));
                 let mut cleaner = ferrum_core::logclean::LogCleaner::default();
+                let mut tracker = ferrum_core::stats::Tracker::start(&core.paths, &inst);
                 let code;
                 loop {
                     let event = tokio::select! {
@@ -133,7 +134,10 @@ impl GameRun {
                             break;
                         }
                         Some(w) = beacons.recv() => lan::is_own_beacon(&w, &account.username).then(|| watch_lan.on_beacon(w.port)).flatten(),
-                        _ = tick.tick() => watch_lan.tick(),
+                        _ = tick.tick() => {
+                            tracker.beat();
+                            watch_lan.tick()
+                        }
                     };
                     match event {
                         Some(LanEvent::Opened(port)) if sharing => {
@@ -151,6 +155,7 @@ impl GameRun {
                         _ => {}
                     }
                 }
+                tracker.finish(code != Some(0));
                 let _ = beacon_stop.send(true);
                 share.set(Owner::Game, None);
                 n.send(Msg::GameExited { id: inst.id.clone(), code });

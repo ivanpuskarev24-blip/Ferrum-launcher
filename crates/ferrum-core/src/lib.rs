@@ -26,6 +26,7 @@ pub mod progress;
 pub mod richtext;
 pub mod server;
 pub mod shared_options;
+pub mod stats;
 pub mod store;
 pub mod translate;
 pub mod updater;

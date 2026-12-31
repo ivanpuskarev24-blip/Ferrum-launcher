@@ -36,6 +36,8 @@ pub enum Tab {
     Friends,
     Packs,
     Settings,
+    /// Новогодний раздел, виден только пока действует праздничное оформление.
+    Holiday,
 }
 
 /// Куда ставим из магазина: в сборку или на сервер.
@@ -1594,6 +1596,10 @@ impl eframe::App for App {
                 self.load_packs();
             }
         }
+        let holiday = crate::holiday::active();
+        if !holiday && self.tab == Tab::Holiday {
+            self.tab = Tab::Play;
+        }
         let rect = ui.max_rect();
         let painter = ui.ctx().layer_painter(egui::LayerId::background());
         let custom_background = self.background_texture.is_some()
@@ -1643,6 +1649,7 @@ impl eframe::App for App {
                 Tab::Friends => (tr("СОВМЕСТНАЯ ИГРА"), tr("Друзья"), tr("Статус друзей и подключение к общим мирам")),
                 Tab::Packs => (tr("БИБЛИОТЕКА КОМАНДЫ"), tr("Сборки авторов"), tr("Установка и обновление общих сборок Ferrum")),
                 Tab::Settings => (tr("ПЕРСОНАЛИЗАЦИЯ"), tr("Настройки"), tr("Внешний вид, загрузки, игра и подключённые сервисы")),
+                Tab::Holiday => (tr("ПРАЗДНИК"), tr("С Новым годом!"), tr("")),
             };
             crate::ui_components::page_header(ui, &eyebrow, &title, &subtitle);
             match self.tab {
@@ -1653,6 +1660,7 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().id_salt("friends_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_friends(ui));
                 }
                 Tab::Packs => self.ui_packs(ui),
+                Tab::Holiday => crate::holiday::scene(ui),
                 Tab::Settings => {
                     egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink([false, false]).show(ui, |ui| self.ui_settings(ui));
                 }
@@ -1665,6 +1673,10 @@ impl eframe::App for App {
         self.ui_pack_report(&ctx);
         self.ui_bisect(&ctx);
         self.ui_release_notes(&ctx);
+        crate::recap::show(&ctx, &self.core.paths, self.game_running.is_some());
+        if holiday {
+            crate::holiday::snow(&ctx, rect, !ctx.global_style().visuals.dark_mode);
+        }
     }
 }
 
@@ -1682,14 +1694,18 @@ impl App {
         ui.separator();
         ui.add_space(6.0);
 
-        for (t, mark, label) in [
+        let mut items = vec![
             (Tab::Play, "01", tr("Играть")),
             (Tab::Store, "02", tr("Магазин")),
             (Tab::Server, "03", tr("Сервер")),
             (Tab::Friends, "04", tr("Друзья")),
             (Tab::Packs, "05", tr("Сборки авторов")),
             (Tab::Settings, "06", tr("Настройки")),
-        ] {
+        ];
+        if crate::holiday::active() {
+            items.push((Tab::Holiday, "07", tr("Новый год")));
+        }
+        for (t, mark, label) in items {
             let selected = self.tab == t;
             let response = ui.add_sized(
                 [ui.available_width(), 38.0],
@@ -1705,8 +1721,15 @@ impl App {
             }
         }
 
+        if crate::recap::available() && ui.button(tr("Итоги 2027 года")).clicked() {
+            crate::recap::open(ui.ctx(), &self.core.paths);
+        }
+
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.separator();
+            if crate::holiday::active() {
+                crate::holiday::nav_tree(ui);
+            }
         });
     }
 

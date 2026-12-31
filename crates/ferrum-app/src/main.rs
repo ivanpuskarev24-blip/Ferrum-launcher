@@ -5,6 +5,8 @@
 mod app;
 mod doctor;
 mod game_run;
+mod holiday;
+mod recap;
 mod i18n;
 mod i18n_en;
 mod richtext_ui;
